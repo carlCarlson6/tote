@@ -1,0 +1,525 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { act } from "react"
+import type { TestRendererSetup } from "@opentui/core/testing"
+import { testRender } from "@opentui/react/test-utils"
+import { App } from "../src/app"
+
+const tempDirs: string[] = []
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "tote-app-"))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+async function eventually(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 4_000,
+): Promise<void> {
+  const started = Date.now()
+
+  while (Date.now() - started < timeoutMs) {
+    if (await predicate()) {
+      return
+    }
+    await Bun.sleep(25)
+  }
+
+  throw new Error(`Condition not met within ${timeoutMs}ms`)
+}
+
+/** Pump frames until the rendered output satisfies the predicate. */
+async function pump(
+  setup: TestRendererSetup,
+  predicate: (frame: string) => boolean,
+  timeoutMs = 4_000,
+): Promise<string> {
+  const started = Date.now()
+  let frame = setup.captureCharFrame()
+
+  while (Date.now() - started < timeoutMs) {
+    if (predicate(frame)) {
+      return frame
+    }
+
+    await act(async () => {
+      await Bun.sleep(20)
+      await setup.renderOnce()
+    })
+    frame = setup.captureCharFrame()
+  }
+
+  throw new Error(`Frame condition not met within ${timeoutMs}ms. Last frame:\n${frame}`)
+}
+
+describe("tote app", () => {
+  test("renders notes from disk", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "2026-10-30-hello.md"), "# Hello from test\n\nSome body text.")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      const frame = await pump(setup, (text) => text.includes("Hello from test"))
+
+      expect(frame).toContain("tote")
+      expect(frame).toContain("Notes")
+      expect(frame).toContain("Some body text.")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("creates a note with n and autosaves typed text", async () => {
+    const dir = await tempDir()
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("No notes yet"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("n")
+        await eventually(async () => (await readdir(dir)).some((name) => name.endsWith(".md")))
+      })
+
+      await pump(setup, (frame) => frame.includes("Start writing"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("Hello world")
+      })
+
+      await pump(setup, (frame) => frame.includes("Hello world"))
+
+      await act(async () => {
+        await Bun.sleep(700)
+      })
+      await setup.renderOnce()
+
+      const files = (await readdir(dir)).filter((name) => name.endsWith(".md"))
+      expect(files).toHaveLength(1)
+
+      const content = await readFile(join(dir, files[0]!), "utf8")
+      expect(content).toContain("Hello world")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("deletes the selected note after confirmation", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "note.md"), "# Delete me")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Delete me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("d")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("delete note"))
+      expect(setup.captureCharFrame()).toContain("Delete me")
+
+      await act(async () => {
+        setup.mockInput.pressKey("y")
+        await eventually(async () => (await readdir(dir)).length === 0)
+      })
+
+      expect(await readdir(dir)).toEqual([])
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("opens a note with enter, accepts edits, and saves on escape", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "note.md")
+    await writeFile(file, "# Editable\n\nOriginal body.")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Editable"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("X")
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("ESCAPE")
+        await eventually(async () => (await readFile(file, "utf8")).includes("X"))
+      })
+
+      expect(await readFile(file, "utf8")).toContain("X")
+      await pump(setup, (frame) => frame.includes("n new"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("creates a folder with f and a note inside it", async () => {
+    const dir = await tempDir()
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("No notes yet"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("f")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("new folder"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("work/2026")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await eventually(async () => {
+          try {
+            return (await stat(join(dir, "work", "2026"))).isDirectory()
+          } catch {
+            return false
+          }
+        })
+      })
+
+      const tree = await pump(setup, (frame) => frame.includes("f folder"))
+      expect(tree).toContain("2026")
+      expect(tree).toContain("work")
+      expect(tree).toContain("folders")
+
+      await act(async () => {
+        setup.mockInput.pressKey("n")
+        await eventually(async () => {
+          try {
+            return (await readdir(join(dir, "work", "2026"))).some((name) =>
+              name.endsWith(".md"),
+            )
+          } catch {
+            return false
+          }
+        })
+      })
+
+      await pump(setup, (frame) => frame.includes("Start writing"))
+      expect((await readdir(join(dir, "work", "2026"))).some((name) => name.endsWith(".md"))).toBe(
+        true,
+      )
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("moves the selected note into a folder with m", async () => {
+    const dir = await tempDir()
+    await mkdir(join(dir, "work"), { recursive: true })
+    await writeFile(join(dir, "move.md"), "# Move me")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Move me") && frame.includes("work"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("m")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("move note"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await eventually(async () => {
+          try {
+            return (await readdir(join(dir, "work"))).includes("move.md")
+          } catch {
+            return false
+          }
+        })
+      })
+
+      expect(await readdir(join(dir, "work"))).toContain("move.md")
+      expect((await readdir(dir)).filter((name) => name.endsWith(".md"))).toEqual([])
+
+      await act(async () => {
+        await Bun.sleep(50)
+        await setup.renderOnce()
+      })
+      expect(setup.captureCharFrame()).toContain("Move me")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("moves a nested note back to the top level", async () => {
+    const dir = await tempDir()
+    await mkdir(join(dir, "work"), { recursive: true })
+    await writeFile(join(dir, "work", "note.md"), "# Nested note")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Nested note"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("m")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("Top level"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await eventually(async () => {
+          try {
+            return (await stat(join(dir, "note.md"))).isFile()
+          } catch {
+            return false
+          }
+        })
+      })
+
+      expect(await Bun.file(join(dir, "note.md")).exists()).toBe(true)
+      expect(await Bun.file(join(dir, "work", "note.md")).exists()).toBe(false)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("moves the selected folder into another folder with m", async () => {
+    const dir = await tempDir()
+    await mkdir(join(dir, "alpha"), { recursive: true })
+    await mkdir(join(dir, "beta"), { recursive: true })
+    await writeFile(join(dir, "alpha", "note.md"), "# Alpha note")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Alpha note") && frame.includes("beta"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("k")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("enter collapse"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("m")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("move folder"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await eventually(async () => {
+          try {
+            return (await stat(join(dir, "beta", "alpha", "note.md"))).isFile()
+          } catch {
+            return false
+          }
+        })
+      })
+
+      expect(await Bun.file(join(dir, "alpha", "note.md")).exists()).toBe(false)
+      expect(await Bun.file(join(dir, "beta", "alpha", "note.md")).exists()).toBe(true)
+      await pump(setup, (frame) => frame.includes("Alpha note"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("deletes a folder and its notes after confirmation", async () => {
+    const dir = await tempDir()
+    await mkdir(join(dir, "work"), { recursive: true })
+    await writeFile(join(dir, "work", "note.md"), "# Work note")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Work note"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("k")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("enter collapse"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("d")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("delete folder"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("y")
+        await eventually(async () => {
+          try {
+            await stat(join(dir, "work"))
+            return false
+          } catch {
+            return true
+          }
+        })
+      })
+
+      expect(await Bun.file(join(dir, "work", "note.md")).exists()).toBe(false)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("copies the selected note with cmd+c and c", async () => {
+    const dir = await tempDir()
+    const content = "# Copy me\n\nCopyable body."
+    await writeFile(join(dir, "copy.md"), content)
+    const copies: string[] = []
+
+    const setup = await testRender(
+      <App
+        notesDir={dir}
+        copyText={async (text) => {
+          copies.push(text)
+          return true
+        }}
+      />,
+      { width: 100, height: 30, kittyKeyboard: true },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Copy me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("c", { super: true })
+        await eventually(() => copies.length === 1)
+      })
+
+      expect(copies[0]).toBe(content)
+      await pump(setup, (frame) => frame.includes("copied"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("c")
+        await eventually(() => copies.length === 2)
+      })
+
+      expect(copies[1]).toBe(content)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("copies the open note with cmd+c in the editor", async () => {
+    const dir = await tempDir()
+    const content = "# Editor copy\n\nBody from the editor."
+    await writeFile(join(dir, "copy.md"), content)
+    const copies: string[] = []
+
+    const setup = await testRender(
+      <App
+        notesDir={dir}
+        copyText={async (text) => {
+          copies.push(text)
+          return true
+        }}
+      />,
+      { width: 100, height: 30, kittyKeyboard: true },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Editor copy"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("c", { super: true })
+        await eventually(() => copies.length === 1)
+      })
+
+      expect(copies[0]).toBe(content)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("filters notes with / and opens a result", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "alpha.md"), "# Alpha\n\napple")
+    await writeFile(join(dir, "beta.md"), "# Beta\n\nbanana")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Alpha") && frame.includes("Beta"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("/")
+        await Bun.sleep(20)
+      })
+      await pump(setup, (frame) => frame.includes("search notes…"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("beta")
+      })
+
+      const filtered = await pump(setup, (frame) => frame.includes("1/2"))
+      expect(filtered).toContain("Beta")
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      const editor = await pump(setup, (frame) => frame.includes("esc back"))
+      expect(editor).toContain("Beta")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+})

@@ -1,0 +1,952 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
+import { ConfirmDialog } from "./components/confirm-dialog"
+import { Editor } from "./components/editor"
+import { Header } from "./components/header"
+import { HelpOverlay } from "./components/help-overlay"
+import { MoveDialog, type MoveDestination } from "./components/move-dialog"
+import { NoteList } from "./components/note-list"
+import { PromptDialog } from "./components/prompt-dialog"
+import { StatusBar } from "./components/status-bar"
+import { useNotes } from "./hooks/use-notes"
+import { createAppClipboard, type ClipboardWriter } from "./lib/clipboard"
+import { filterNotes, noteTitle, parentFolder } from "./lib/notes"
+import {
+  buildTreeRows,
+  countNotesInFolder,
+  folderRowKey,
+  noteRowKey,
+  rowKey,
+  type TreeRow,
+} from "./lib/tree"
+import { countWords } from "./lib/text"
+import { theme } from "./theme"
+import type { CopyState, Mode, SidebarSelection } from "./types"
+
+type AppProps = {
+  notesDir: string
+  /** Injection point for tests; defaults to the system clipboard. */
+  copyText?: ClipboardWriter
+}
+
+type MoveSource =
+  | { kind: "note"; id: string; folder: string; label: string }
+  | { kind: "folder"; path: string; label: string }
+
+const MIN_WIDTH = 56
+const MIN_HEIGHT = 16
+
+export function App({ notesDir, copyText }: AppProps) {
+  const renderer = useRenderer()
+  const { width, height } = useTerminalDimensions()
+  const clipboard = useMemo(() => createAppClipboard(renderer), [renderer])
+  const writeClipboard = copyText ?? clipboard.writeText
+  const {
+    notes,
+    folders,
+    selectedId,
+    loading,
+    loadError,
+    saveState,
+    saveError,
+    lastSavedAt,
+    selectNote,
+    create,
+    update,
+    remove,
+    createFolder,
+    removeFolder,
+    moveNote,
+    moveFolder,
+    saveNow,
+    saveAllSync,
+  } = useNotes(notesDir)
+
+  const [mode, setMode] = useState<Mode>("list")
+  const [query, setQuery] = useState("")
+  const [selection, setSelection] = useState<SidebarSelection | null>(null)
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set())
+  const [pendingDelete, setPendingDelete] = useState<SidebarSelection | null>(null)
+  const [moveSource, setMoveSource] = useState<MoveSource | null>(null)
+  const [moveIndex, setMoveIndex] = useState(0)
+  const [copyState, setCopyState] = useState<CopyState>("idle")
+  const folderDraftRef = useRef("")
+  const movingRef = useRef(false)
+  const quittingRef = useRef(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const getEditorCopyTextRef = useRef<(() => string) | null>(null)
+
+  const visibleNotes = useMemo(() => filterNotes(notes, query), [notes, query])
+  const rows = useMemo<TreeRow[]>(() => {
+    if (mode === "search") {
+      return visibleNotes.map((note) => ({ kind: "note", note, depth: 0 }))
+    }
+
+    return buildTreeRows(notes, folders, collapsedFolders)
+  }, [mode, visibleNotes, notes, folders, collapsedFolders])
+
+  const selectedKey = selection
+    ? selection.kind === "note"
+      ? noteRowKey(selection.id)
+      : folderRowKey(selection.path)
+    : null
+  const selectedIndex = rows.findIndex((row) => rowKey(row) === selectedKey)
+
+  const editorNote =
+    selection?.kind === "note"
+      ? (notes.find((note) => note.id === selection.id) ?? null)
+      : null
+  const selectedFolder =
+    selection?.kind === "folder"
+      ? (folders.find((folder) => folder.path === selection.path) ?? null)
+      : null
+  const wordCount = editorNote ? countWords(editorNote.content) : 0
+  const pendingNote =
+    pendingDelete?.kind === "note"
+      ? (notes.find((note) => note.id === pendingDelete.id) ?? null)
+      : null
+  const pendingFolder =
+    pendingDelete?.kind === "folder"
+      ? (folders.find((folder) => folder.path === pendingDelete.path) ?? null)
+      : null
+  const pendingFolderNoteCount =
+    pendingDelete?.kind === "folder"
+      ? countNotesInFolder(notes, pendingDelete.path)
+      : 0
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current)
+      }
+      void clipboard.dispose()
+    }
+  }, [clipboard])
+
+  const flashCopyState = useCallback((state: CopyState) => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current)
+    }
+
+    setCopyState(state)
+    copyTimerRef.current = setTimeout(() => {
+      setCopyState("idle")
+    }, 1_800)
+  }, [])
+
+  const copyTextToClipboard = useCallback(
+    async (text: string) => {
+      if (!text) {
+        flashCopyState("failed")
+        return false
+      }
+
+      try {
+        const copied = await writeClipboard(text)
+        flashCopyState(copied ? "copied" : "failed")
+        return copied
+      } catch {
+        flashCopyState("failed")
+        return false
+      }
+    },
+    [writeClipboard, flashCopyState],
+  )
+
+  const copySelectedNote = useCallback(() => {
+    if (selection?.kind !== "note") {
+      return
+    }
+
+    const note = notes.find((candidate) => candidate.id === selection.id)
+    if (note) {
+      void copyTextToClipboard(note.content)
+    }
+  }, [selection, notes, copyTextToClipboard])
+
+  const selectRow = useCallback(
+    (row: TreeRow) => {
+      if (row.kind === "note") {
+        setSelection({ kind: "note", id: row.note.id })
+        selectNote(row.note.id)
+      } else {
+        setSelection({ kind: "folder", path: row.path })
+      }
+    },
+    [selectNote],
+  )
+
+  // Keep a valid cursor in the visible list.
+  useEffect(() => {
+    if (rows.length === 0) {
+      if (selection) {
+        setSelection(null)
+      }
+      return
+    }
+
+    if (selectedKey !== null && rows.some((row) => rowKey(row) === selectedKey)) {
+      return
+    }
+
+    const preferred =
+      selectedId === null
+        ? undefined
+        : rows.find((row) => row.kind === "note" && row.note.id === selectedId)
+    const firstNote = rows.find((row) => row.kind === "note")
+    const next = preferred ?? firstNote ?? rows[0]!
+    selectRow(next)
+  }, [rows, selectedKey, selection, selectedId, selectRow])
+
+  const moveSelection = useCallback(
+    (delta: number) => {
+      if (rows.length === 0) {
+        return
+      }
+
+      const current = selectedIndex
+      const next = Math.min(
+        rows.length - 1,
+        Math.max(0, (current === -1 ? 0 : current) + delta),
+      )
+      selectRow(rows[next]!)
+    },
+    [rows, selectedIndex, selectRow],
+  )
+
+  const toggleFolder = useCallback((path: string) => {
+    setCollapsedFolders((current) => {
+      const next = new Set(current)
+      if (next.has(path)) {
+        next.delete(path)
+      } else {
+        next.add(path)
+      }
+      return next
+    })
+  }, [])
+
+  const expandFolder = useCallback((path: string) => {
+    if (!path) {
+      return
+    }
+
+    setCollapsedFolders((current) => {
+      const next = new Set(current)
+      let changed = false
+      let cursor = path
+
+      while (cursor) {
+        if (next.delete(cursor)) {
+          changed = true
+        }
+        cursor = parentFolder(cursor)
+      }
+
+      return changed ? next : current
+    })
+  }, [])
+
+  const openNote = useCallback(
+    (id: string) => {
+      const note = notes.find((candidate) => candidate.id === id)
+      if (note) {
+        expandFolder(note.folder)
+      }
+
+      selectNote(id)
+      setSelection({ kind: "note", id })
+      setQuery("")
+      setMode("editor")
+    },
+    [notes, expandFolder, selectNote],
+  )
+
+  const openEditor = useCallback(() => {
+    if (selection?.kind === "note") {
+      openNote(selection.id)
+    }
+  }, [openNote, selection])
+
+  const createAndEdit = useCallback(async () => {
+    let folder = ""
+
+    if (selection?.kind === "folder") {
+      folder = selection.path
+    } else if (selection?.kind === "note") {
+      folder = notes.find((note) => note.id === selection.id)?.folder ?? ""
+    }
+
+    const note = await create(folder)
+    if (!note) {
+      return
+    }
+
+    expandFolder(folder)
+    setQuery("")
+    setSelection({ kind: "note", id: note.id })
+    setMode("editor")
+  }, [create, selection, notes, expandFolder])
+
+  const openSearch = useCallback(() => {
+    setQuery("")
+    setMode("search")
+  }, [])
+
+  const openNewFolder = useCallback(() => {
+    folderDraftRef.current = ""
+    setMode("new-folder")
+  }, [])
+
+  const confirmNewFolder = useCallback(async () => {
+    const path = folderDraftRef.current.trim()
+    if (!path) {
+      return
+    }
+
+    const folder = await createFolder(path)
+    if (!folder) {
+      return
+    }
+
+    expandFolder(parentFolder(folder.path))
+    setSelection({ kind: "folder", path: folder.path })
+    folderDraftRef.current = ""
+    setMode("list")
+  }, [createFolder, expandFolder])
+
+  const askDelete = useCallback(() => {
+    if (!selection) {
+      return
+    }
+
+    setPendingDelete(selection)
+    setMode("confirm-delete")
+  }, [selection])
+
+  const confirmDelete = useCallback(async () => {
+    const target = pendingDelete
+    if (!target) {
+      setMode("list")
+      return
+    }
+
+    const preview = rows
+    const pivot = selectedIndex >= 0 ? selectedIndex : preview.length
+    const deletedRow = (row: TreeRow): boolean => {
+      if (target.kind === "note") {
+        return row.kind === "note" && row.note.id === target.id
+      }
+
+      const prefix = `${target.path}/`
+      if (row.kind === "folder") {
+        return row.path === target.path || row.path.startsWith(prefix)
+      }
+      return row.note.folder === target.path || row.note.folder.startsWith(prefix)
+    }
+    const after = preview.slice(pivot + 1).filter((row) => !deletedRow(row))
+    const before = preview.slice(0, pivot).filter((row) => !deletedRow(row))
+    const next = after[0] ?? before[before.length - 1] ?? null
+
+    const removed =
+      target.kind === "folder"
+        ? await removeFolder(target.path)
+        : await remove(target.id)
+
+    setPendingDelete(null)
+    setMode("list")
+
+    if (!removed) {
+      return
+    }
+
+    if (next) {
+      selectRow(next)
+    } else {
+      setSelection(null)
+    }
+  }, [pendingDelete, rows, selectedIndex, remove, removeFolder, selectRow])
+
+  const startMove = useCallback(() => {
+    if (!selection) {
+      return
+    }
+
+    movingRef.current = false
+
+    if (selection.kind === "note") {
+      const note = notes.find((candidate) => candidate.id === selection.id)
+      if (!note) {
+        return
+      }
+
+      setMoveSource({
+        kind: "note",
+        id: note.id,
+        folder: note.folder,
+        label: noteTitle(note),
+      })
+    } else {
+      setMoveSource({
+        kind: "folder",
+        path: selection.path,
+        label: selection.path,
+      })
+    }
+
+    setMoveIndex(0)
+    setMode("move")
+  }, [selection, notes])
+
+  const moveDestinations = useMemo<MoveDestination[]>(() => {
+    if (!moveSource) {
+      return []
+    }
+
+    const excluded = (path: string): boolean => {
+      if (moveSource.kind === "note") {
+        return path === moveSource.folder
+      }
+
+      return (
+        path === parentFolder(moveSource.path) ||
+        path === moveSource.path ||
+        path.startsWith(`${moveSource.path}/`)
+      )
+    }
+
+    const destinations: MoveDestination[] = []
+    if (!excluded("")) {
+      destinations.push({ path: "", label: "Top level" })
+    }
+
+    for (const folder of folders) {
+      if (!excluded(folder.path)) {
+        destinations.push({ path: folder.path, label: folder.path })
+      }
+    }
+
+    return destinations
+  }, [moveSource, folders])
+
+  const closeMove = useCallback(() => {
+    setMoveSource(null)
+    setMode("list")
+  }, [])
+
+  const confirmMove = useCallback(async () => {
+    const source = moveSource
+    const destination = moveDestinations[moveIndex]
+    if (!source || !destination || movingRef.current) {
+      return
+    }
+
+    movingRef.current = true
+
+    if (source.kind === "note") {
+      const moved = await moveNote(source.id, destination.path)
+      if (!moved) {
+        movingRef.current = false
+        return
+      }
+
+      expandFolder(destination.path)
+      setSelection({ kind: "note", id: moved.id })
+      selectNote(moved.id)
+    } else {
+      const newPath = await moveFolder(source.path, destination.path)
+      if (!newPath) {
+        movingRef.current = false
+        return
+      }
+
+      expandFolder(destination.path)
+      if (newPath !== source.path) {
+        setCollapsedFolders((current) => {
+          const next = new Set<string>()
+          const prefix = `${source.path}/`
+
+          for (const path of current) {
+            if (path === source.path || path.startsWith(prefix)) {
+              next.add(`${newPath}${path.slice(source.path.length)}`)
+            } else {
+              next.add(path)
+            }
+          }
+
+          return next
+        })
+      }
+
+      setSelection({ kind: "folder", path: newPath })
+    }
+
+    closeMove()
+  }, [
+    moveSource,
+    moveDestinations,
+    moveIndex,
+    moveNote,
+    moveFolder,
+    expandFolder,
+    selectNote,
+    closeMove,
+  ])
+
+  const backToList = useCallback(async () => {
+    await saveNow()
+    setMode("list")
+  }, [saveNow])
+
+  const quit = useCallback(async () => {
+    if (quittingRef.current) {
+      return
+    }
+
+    quittingRef.current = true
+    const saved = await saveNow()
+
+    if (!saved) {
+      quittingRef.current = false
+      return
+    }
+
+    renderer.destroy()
+  }, [renderer, saveNow])
+
+  const handleEditorChange = useCallback(
+    (id: string, content: string) => {
+      update(id, content)
+    },
+    [update],
+  )
+
+  useEffect(() => {
+    const handleSignal = () => {
+      saveAllSync()
+      renderer.destroy()
+      process.exit(0)
+    }
+
+    process.on("SIGINT", handleSignal)
+    process.on("SIGTERM", handleSignal)
+
+    return () => {
+      process.off("SIGINT", handleSignal)
+      process.off("SIGTERM", handleSignal)
+    }
+  }, [renderer, saveAllSync])
+
+  useKeyboard((key) => {
+    const copyChord =
+      key.name === "c" && (key.super === true || (key.ctrl && key.shift))
+
+    if (copyChord) {
+      if (mode === "editor") {
+        key.preventDefault()
+        const text = getEditorCopyTextRef.current?.() ?? editorNote?.content ?? ""
+        void copyTextToClipboard(text)
+      } else if (mode === "list" || mode === "search") {
+        key.preventDefault()
+        copySelectedNote()
+      }
+      return
+    }
+
+    if (key.ctrl && key.name === "c") {
+      key.preventDefault()
+      void quit()
+      return
+    }
+
+    if (key.ctrl && key.name === "s") {
+      key.preventDefault()
+      void saveNow()
+      return
+    }
+
+    if (mode === "help") {
+      if (
+        key.name === "escape" ||
+        key.name === "?" ||
+        (key.name === "/" && key.shift) ||
+        key.name === "q"
+      ) {
+        key.preventDefault()
+        setMode("list")
+      }
+      return
+    }
+
+    if (mode === "confirm-delete") {
+      if (key.name === "y") {
+        key.preventDefault()
+        if (!key.repeated) {
+          void confirmDelete()
+        }
+        return
+      }
+
+      if (key.name === "n" || key.name === "escape") {
+        key.preventDefault()
+        setPendingDelete(null)
+        setMode("list")
+      }
+      return
+    }
+
+    if (mode === "new-folder") {
+      if (key.name === "escape") {
+        key.preventDefault()
+        folderDraftRef.current = ""
+        setMode("list")
+        return
+      }
+
+      if (key.name === "return") {
+        key.preventDefault()
+        if (!key.repeated) {
+          void confirmNewFolder()
+        }
+      }
+      return
+    }
+
+    if (mode === "move") {
+      if (key.name === "escape") {
+        key.preventDefault()
+        closeMove()
+        return
+      }
+
+      if (key.name === "return") {
+        key.preventDefault()
+        if (!key.repeated) {
+          void confirmMove()
+        }
+        return
+      }
+
+      if (key.name === "j" || key.name === "down") {
+        key.preventDefault()
+        if (moveDestinations.length > 0) {
+          setMoveIndex((current) =>
+            Math.min(moveDestinations.length - 1, current + 1),
+          )
+        }
+        return
+      }
+
+      if (key.name === "k" || key.name === "up") {
+        key.preventDefault()
+        setMoveIndex((current) => Math.max(0, current - 1))
+        return
+      }
+
+      if (key.name === "g") {
+        key.preventDefault()
+        setMoveIndex(key.shift ? Math.max(0, moveDestinations.length - 1) : 0)
+      }
+      return
+    }
+
+    if (mode === "search") {
+      if (key.name === "escape") {
+        key.preventDefault()
+        setQuery("")
+        setMode("list")
+        return
+      }
+
+      if (key.name === "return") {
+        key.preventDefault()
+        const targetRow = rows.find((row) => rowKey(row) === selectedKey)
+        const target =
+          targetRow?.kind === "note"
+            ? targetRow.note
+            : (visibleNotes.find((note) => note.id === selectedId) ?? visibleNotes[0])
+        if (target) {
+          openNote(target.id)
+        }
+        return
+      }
+
+      if (key.name === "down") {
+        key.preventDefault()
+        moveSelection(1)
+        return
+      }
+
+      if (key.name === "up") {
+        key.preventDefault()
+        moveSelection(-1)
+      }
+      return
+    }
+
+    if (mode === "editor") {
+      if (key.name === "escape" || key.name === "tab") {
+        key.preventDefault()
+        void backToList()
+      }
+      return
+    }
+
+    // List mode: repeated presses may keep navigating but must not fire actions.
+    if (key.repeated) {
+      if (key.name === "j" || key.name === "down") {
+        key.preventDefault()
+        moveSelection(1)
+      } else if (key.name === "k" || key.name === "up") {
+        key.preventDefault()
+        moveSelection(-1)
+      }
+      return
+    }
+
+    if (key.ctrl || key.meta || key.super) {
+      return
+    }
+
+    switch (key.name) {
+      case "q":
+        key.preventDefault()
+        void quit()
+        break
+      case "tab":
+        key.preventDefault()
+        openEditor()
+        break
+      case "n":
+        key.preventDefault()
+        void createAndEdit()
+        break
+      case "f":
+        key.preventDefault()
+        openNewFolder()
+        break
+      case "m":
+        key.preventDefault()
+        startMove()
+        break
+      case "c":
+        key.preventDefault()
+        copySelectedNote()
+        break
+      case "d":
+      case "x":
+        key.preventDefault()
+        askDelete()
+        break
+      case "/":
+        key.preventDefault()
+        if (key.shift) {
+          setMode("help")
+        } else {
+          openSearch()
+        }
+        break
+      case "?":
+        key.preventDefault()
+        setMode("help")
+        break
+      case "j":
+      case "down":
+        key.preventDefault()
+        moveSelection(1)
+        break
+      case "k":
+      case "up":
+        key.preventDefault()
+        moveSelection(-1)
+        break
+      case "left":
+        key.preventDefault()
+        if (selection?.kind === "folder" && !collapsedFolders.has(selection.path)) {
+          toggleFolder(selection.path)
+        } else if (selection?.kind === "note") {
+          const note = notes.find((candidate) => candidate.id === selection.id)
+          const parent = note ? note.folder : ""
+          if (parent) {
+            setSelection({ kind: "folder", path: parent })
+          }
+        }
+        break
+      case "right":
+        key.preventDefault()
+        if (selection?.kind === "folder" && collapsedFolders.has(selection.path)) {
+          toggleFolder(selection.path)
+        }
+        break
+      case "g":
+        key.preventDefault()
+        if (rows.length > 0) {
+          selectRow(rows[key.shift ? rows.length - 1 : 0]!)
+        }
+        break
+      case "return":
+      case "e":
+        key.preventDefault()
+        if (selection?.kind === "folder") {
+          toggleFolder(selection.path)
+        } else {
+          openEditor()
+        }
+        break
+      default:
+        break
+    }
+  })
+
+  if (width < MIN_WIDTH || height < MIN_HEIGHT) {
+    return (
+      <MessageScreen
+        title="Terminal too small"
+        detail={`${width}×${height} — tote needs at least ${MIN_WIDTH}×${MIN_HEIGHT}.`}
+      />
+    )
+  }
+
+  if (loading) {
+    return <MessageScreen title="Loading notes…" detail={notesDir} />
+  }
+
+  if (loadError) {
+    return (
+      <MessageScreen
+        title="Could not open your notes"
+        detail={loadError}
+        hint={notesDir}
+        danger
+      />
+    )
+  }
+
+  return (
+    <box
+      style={{
+        width: "100%",
+        height: "100%",
+        flexDirection: "column",
+        backgroundColor: theme.bg,
+      }}
+    >
+      <Header noteCount={notes.length} folderCount={folders.length} />
+
+      <box style={{ flexGrow: 1, flexDirection: "row", gap: 1, minHeight: 0 }}>
+        <NoteList
+          rows={rows}
+          totalCount={notes.length}
+          selectedKey={selectedKey}
+          focused={mode === "list" || mode === "search"}
+          searching={mode === "search"}
+          query={query}
+          onQueryChange={setQuery}
+        />
+        <Editor
+          note={editorNote}
+          folder={selectedFolder}
+          folderNoteCount={
+            selectedFolder ? countNotesInFolder(notes, selectedFolder.path) : 0
+          }
+          focused={mode === "editor"}
+          hasNotes={notes.length > 0}
+          onChange={handleEditorChange}
+          getCopyTextRef={getEditorCopyTextRef}
+        />
+      </box>
+
+      <StatusBar
+        mode={mode}
+        saveState={saveState}
+        saveError={saveError}
+        lastSavedAt={lastSavedAt}
+        wordCount={wordCount}
+        copyState={copyState}
+      />
+
+      {mode === "help" ? <HelpOverlay width={width} height={height} /> : null}
+
+      {mode === "confirm-delete" && pendingDelete ? (
+        <ConfirmDialog
+          heading={pendingDelete.kind === "folder" ? "delete folder" : "delete note"}
+          message={
+            pendingDelete.kind === "folder"
+              ? `Delete folder “${pendingFolder?.name ?? pendingDelete.path}”?`
+              : `Delete “${pendingNote ? noteTitle(pendingNote) : "this note"}”?`
+          }
+          detail={
+            pendingDelete.kind === "folder"
+              ? `${pendingFolderNoteCount} ${
+                  pendingFolderNoteCount === 1 ? "note" : "notes"
+                } and all subfolders will be removed.`
+              : "This removes the Markdown file permanently."
+          }
+          width={width}
+          height={height}
+        />
+      ) : null}
+
+      {mode === "move" && moveSource ? (
+        <MoveDialog
+          kind={moveSource.kind}
+          sourceLabel={moveSource.label}
+          destinations={moveDestinations}
+          selectedIndex={moveIndex}
+          width={width}
+          height={height}
+        />
+      ) : null}
+
+      {mode === "new-folder" ? (
+        <PromptDialog
+          title="new folder"
+          message="New folder at the top level. Use a/b to nest."
+          placeholder="folder name"
+          width={width}
+          height={height}
+          onInput={(value) => {
+            folderDraftRef.current = value
+          }}
+        />
+      ) : null}
+    </box>
+  )
+}
+
+type MessageScreenProps = {
+  title: string
+  detail: string
+  hint?: string
+  danger?: boolean
+}
+
+function MessageScreen({ title, detail, hint, danger }: MessageScreenProps) {
+  return (
+    <box
+      style={{
+        width: "100%",
+        height: "100%",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 1,
+        paddingX: 2,
+        backgroundColor: theme.bg,
+      }}
+    >
+      <text>
+        <strong fg={theme.accent}>tote</strong>
+        <span fg={theme.dim}>{"  ·  a tiny terminal notebook"}</span>
+      </text>
+      <text fg={danger ? theme.danger : theme.textBright}>
+        <strong>{title}</strong>
+      </text>
+      <text fg={theme.muted} wrapMode="word">
+        {detail}
+      </text>
+      {hint ? <text fg={theme.dim}>{hint}</text> : null}
+      <text fg={theme.dim}>ctrl+c to quit</text>
+    </box>
+  )
+}
