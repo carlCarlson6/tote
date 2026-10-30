@@ -77,6 +77,35 @@ Bun links `tote` into its global bin directory (`bun pm bin -g`, usually
 `~/.bun/bin`). Add that directory to your `PATH` if needed. This option requires
 Bun, the checkout, and installed `node_modules`.
 
+## OpenCode integration
+
+When you run `tote` inside [Ghostty](https://ghostty.org/) on macOS, it
+automatically opens a right-hand split running [OpenCode](https://opencode.ai/)
+in the current working directory. The split closes when you quit `tote`.
+
+```
+┌ tote ───────────────┬─ OpenCode ───────────┐
+│ Notes               │                      │
+│ My note             │  > draft prompts     │
+│ Meeting notes       │                      │
+│                     │                      │
+├─────────────────────┴──────────────────────┤
+│ j/k enter · n new · f folder · / find      │
+└────────────────────────────────────────────┘
+```
+
+Disable the split for a single run:
+
+```sh
+tote --no-opencode
+```
+
+Disable it by default:
+
+```sh
+export TOTE_OPENCODE=0
+```
+
 ## Keys
 
 | Key | Context | Action |
@@ -169,3 +198,6 @@ tests/
 ## Not included in this version
 
 Markdown preview, tags, backlinks, sync, and external-editor integration.
+
+Future idea: send the current note's contents into the OpenCode split as a
+prompt with a single keybinding.

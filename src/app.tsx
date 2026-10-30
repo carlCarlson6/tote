@@ -19,6 +19,7 @@ import {
   rowKey,
   type TreeRow,
 } from "./lib/tree"
+import { closeOpencodeSplit, type OpencodeSplit } from "./lib/opencode"
 import { countWords } from "./lib/text"
 import { theme } from "./theme"
 import type { CopyState, Mode, SidebarSelection } from "./types"
@@ -27,6 +28,8 @@ type AppProps = {
   notesDir: string
   /** Injection point for tests; defaults to the system clipboard. */
   copyText?: ClipboardWriter
+  /** Optional Ghostty split running OpenCode; closed on quit. */
+  opencodeSplit?: OpencodeSplit | null
 }
 
 type MoveSource =
@@ -36,7 +39,7 @@ type MoveSource =
 const MIN_WIDTH = 56
 const MIN_HEIGHT = 16
 
-export function App({ notesDir, copyText }: AppProps) {
+export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   const clipboard = useMemo(() => createAppClipboard(renderer), [renderer])
@@ -511,8 +514,9 @@ export function App({ notesDir, copyText }: AppProps) {
       return
     }
 
+    closeOpencodeSplit(opencodeSplit)
     renderer.destroy()
-  }, [renderer, saveNow])
+  }, [renderer, saveNow, opencodeSplit])
 
   const handleEditorChange = useCallback(
     (id: string, content: string) => {
@@ -524,6 +528,7 @@ export function App({ notesDir, copyText }: AppProps) {
   useEffect(() => {
     const handleSignal = () => {
       saveAllSync()
+      closeOpencodeSplit(opencodeSplit)
       renderer.destroy()
       process.exit(0)
     }
@@ -535,7 +540,7 @@ export function App({ notesDir, copyText }: AppProps) {
       process.off("SIGINT", handleSignal)
       process.off("SIGTERM", handleSignal)
     }
-  }, [renderer, saveAllSync])
+  }, [renderer, saveAllSync, opencodeSplit])
 
   useKeyboard((key) => {
     const copyChord =
