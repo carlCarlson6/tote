@@ -1,9 +1,42 @@
-import { useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import type { TextareaRenderable } from "@opentui/core"
+import { FindBar, type FindResult } from "./find-bar"
+import {
+  findMatches,
+  indexOfMatch,
+  matchIndexFromOffset,
+  previousMatchIndexFromOffset,
+  replaceMatches,
+  type FindMatch,
+} from "../lib/find"
 import type { Folder, Note } from "../lib/notes"
 import { noteTitle } from "../lib/notes"
 import { formatRelativeTime } from "../lib/text"
 import { theme } from "../theme"
+
+type FindFocus = "query" | "replace"
+
+export type EditorFindHandle = {
+  /** Remember where the cursor was before the find bar opened. */
+  begin: () => void
+  /** Select the first match at or after the cursor. */
+  search: (query: string, caseSensitive: boolean) => FindResult
+  next: (query: string, caseSensitive: boolean) => FindResult
+  previous: (query: string, caseSensitive: boolean) => FindResult
+  replace: (query: string, replacement: string, caseSensitive: boolean) => FindResult
+  replaceAll: (query: string, replacement: string, caseSensitive: boolean) => FindResult
+  /** Clear the find highlight and restore the cursor. */
+  close: () => void
+}
+
+type FindBarState = {
+  query: string
+  replacement: string
+  replaceOpen: boolean
+  focus: FindFocus
+  caseSensitive: boolean
+  result: FindResult
+}
 
 type EditorProps = {
   note: Note | null
@@ -13,7 +46,16 @@ type EditorProps = {
   hasNotes: boolean
   onChange: (id: string, content: string) => void
   getCopyTextRef?: { current: (() => string) | null }
+  find?: FindBarState
+  findBarWidth?: number
+  findBarCompact?: boolean
+  findRef?: { current: EditorFindHandle | null }
+  onFindQueryChange?: (value: string) => void
+  onFindReplacementChange?: (value: string) => void
+  onToggleFindCase?: () => void
 }
+
+const EMPTY_FIND_RESULT: FindResult = { index: -1, total: 0 }
 
 export function Editor({
   note,
@@ -23,14 +65,271 @@ export function Editor({
   hasNotes,
   onChange,
   getCopyTextRef,
+  find,
+  findBarWidth,
+  findBarCompact,
+  findRef,
+  onFindQueryChange,
+  onFindReplacementChange,
+  onToggleFindCase,
 }: EditorProps) {
   const editorRef = useRef<TextareaRenderable>(null)
   const noteRef = useRef(note)
   noteRef.current = note
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  const currentMatchRef = useRef<FindMatch | null>(null)
+  const preFindCursorRef = useRef<number | null>(null)
 
   // Capture the content only when the note changes. The textarea is keyed by id,
   // and re-applying initialValue after an autosave would reset the editor buffer.
   const initialValue = useMemo(() => note?.content ?? "", [note?.id])
+
+  const revealMatch = useCallback((instance: TextareaRenderable) => {
+    const viewport = instance.editorView.getViewport()
+    if (viewport.height <= 0) {
+      return
+    }
+
+    const row = instance.visualCursor.visualRow
+    if (row >= 0 && row < viewport.height) {
+      return
+    }
+
+    const maxOffsetY = Math.max(
+      0,
+      instance.editorView.getTotalVirtualLineCount() - viewport.height,
+    )
+    const target = Math.max(
+      0,
+      viewport.offsetY + row - Math.floor(viewport.height / 2),
+    )
+
+    instance.editorView.setViewport(
+      viewport.offsetX,
+      Math.min(target, maxOffsetY),
+      viewport.width,
+      viewport.height,
+      false,
+    )
+    instance.requestRender()
+  }, [])
+
+  const selectMatch = useCallback(
+    (match: FindMatch | null) => {
+      const instance = editorRef.current
+      if (!instance) {
+        return
+      }
+
+      if (!match) {
+        instance.clearSelection()
+        currentMatchRef.current = null
+        return
+      }
+
+      // cursorOffset clears any previous selection, so move the cursor first.
+      instance.cursorOffset = match.start
+      instance.setSelection(match.start, match.end)
+      currentMatchRef.current = match
+      revealMatch(instance)
+    },
+    [revealMatch],
+  )
+
+  const beginFind = useCallback(() => {
+    const instance = editorRef.current
+    if (!instance) {
+      return
+    }
+
+    if (preFindCursorRef.current === null) {
+      preFindCursorRef.current = instance.cursorOffset
+    }
+    currentMatchRef.current = null
+  }, [])
+
+  const closeFind = useCallback(() => {
+    const instance = editorRef.current
+    if (!instance) {
+      return
+    }
+
+    instance.clearSelection()
+    if (preFindCursorRef.current !== null) {
+      instance.cursorOffset = Math.min(preFindCursorRef.current, instance.plainText.length)
+    }
+    preFindCursorRef.current = null
+    currentMatchRef.current = null
+  }, [])
+
+  const search = useCallback(
+    (query: string, caseSensitive: boolean): FindResult => {
+      const instance = editorRef.current
+      if (!instance) {
+        return EMPTY_FIND_RESULT
+      }
+
+      if (preFindCursorRef.current === null) {
+        preFindCursorRef.current = instance.cursorOffset
+      }
+
+      const matches = findMatches(instance.plainText, query, { caseSensitive })
+      if (matches.length === 0) {
+        selectMatch(null)
+        return EMPTY_FIND_RESULT
+      }
+
+      const index = matchIndexFromOffset(matches, instance.cursorOffset)
+      selectMatch(matches[index]!)
+      return { index, total: matches.length }
+    },
+    [selectMatch],
+  )
+
+  const next = useCallback(
+    (query: string, caseSensitive: boolean): FindResult => {
+      const instance = editorRef.current
+      if (!instance) {
+        return EMPTY_FIND_RESULT
+      }
+
+      const matches = findMatches(instance.plainText, query, { caseSensitive })
+      if (matches.length === 0) {
+        selectMatch(null)
+        return EMPTY_FIND_RESULT
+      }
+
+      const current = indexOfMatch(matches, currentMatchRef.current)
+      const index =
+        current === -1
+          ? matchIndexFromOffset(matches, instance.cursorOffset)
+          : (current + 1) % matches.length
+      selectMatch(matches[index]!)
+      return { index, total: matches.length }
+    },
+    [selectMatch],
+  )
+
+  const previous = useCallback(
+    (query: string, caseSensitive: boolean): FindResult => {
+      const instance = editorRef.current
+      if (!instance) {
+        return EMPTY_FIND_RESULT
+      }
+
+      const matches = findMatches(instance.plainText, query, { caseSensitive })
+      if (matches.length === 0) {
+        selectMatch(null)
+        return EMPTY_FIND_RESULT
+      }
+
+      const current = indexOfMatch(matches, currentMatchRef.current)
+      const index =
+        current === -1
+          ? previousMatchIndexFromOffset(matches, instance.cursorOffset)
+          : (current - 1 + matches.length) % matches.length
+      selectMatch(matches[index]!)
+      return { index, total: matches.length }
+    },
+    [selectMatch],
+  )
+
+  const replace = useCallback(
+    (query: string, replacement: string, caseSensitive: boolean): FindResult => {
+      const instance = editorRef.current
+      if (!instance) {
+        return EMPTY_FIND_RESULT
+      }
+
+      const text = instance.plainText
+      const matches = findMatches(text, query, { caseSensitive })
+      if (matches.length === 0) {
+        selectMatch(null)
+        return EMPTY_FIND_RESULT
+      }
+
+      const active = indexOfMatch(matches, currentMatchRef.current)
+      const current =
+        active === -1 ? matchIndexFromOffset(matches, instance.cursorOffset) : active
+      const match = matches[current]!
+      selectMatch(match)
+      instance.insertText(replacement)
+
+      const updated = instance.plainText
+      const note = noteRef.current
+      if (note && updated !== note.content) {
+        onChangeRef.current(note.id, updated)
+      }
+
+      const remaining = findMatches(updated, query, { caseSensitive })
+      if (remaining.length === 0) {
+        selectMatch(null)
+        return { index: -1, total: 0, replaced: 1 }
+      }
+
+      // Continue after the replacement, wrapping around to the first match.
+      const nextOffset = match.start + replacement.length
+      const index = matchIndexFromOffset(remaining, nextOffset)
+      selectMatch(remaining[index]!)
+      return { index, total: remaining.length, replaced: 1 }
+    },
+    [selectMatch],
+  )
+
+  const replaceAll = useCallback(
+    (query: string, replacement: string, caseSensitive: boolean): FindResult => {
+      const instance = editorRef.current
+      if (!instance) {
+        return EMPTY_FIND_RESULT
+      }
+
+      const text = instance.plainText
+      const matches = findMatches(text, query, { caseSensitive })
+      if (matches.length === 0) {
+        selectMatch(null)
+        return EMPTY_FIND_RESULT
+      }
+
+      const updated = replaceMatches(text, matches, replacement)
+      instance.replaceText(updated)
+      const note = noteRef.current
+      if (note && updated !== note.content) {
+        onChangeRef.current(note.id, updated)
+      }
+
+      const remaining = findMatches(updated, query, { caseSensitive })
+      if (remaining.length === 0) {
+        selectMatch(null)
+        return { index: -1, total: 0, replaced: matches.length }
+      }
+
+      const index = matchIndexFromOffset(remaining, instance.cursorOffset)
+      selectMatch(remaining[index]!)
+      return { index, total: remaining.length, replaced: matches.length }
+    },
+    [selectMatch],
+  )
+
+  useEffect(() => {
+    if (!findRef) {
+      return
+    }
+
+    findRef.current = {
+      begin: beginFind,
+      search,
+      next,
+      previous,
+      replace,
+      replaceAll,
+      close: closeFind,
+    }
+
+    return () => {
+      findRef.current = null
+    }
+  }, [findRef, beginFind, search, next, previous, replace, replaceAll, closeFind])
 
   useEffect(() => {
     const instance = editorRef.current
@@ -63,6 +362,19 @@ export function Editor({
     }
   }, [getCopyTextRef])
 
+  useEffect(() => {
+    currentMatchRef.current = null
+    preFindCursorRef.current = null
+  }, [note?.id])
+
+  const findOpen = find !== undefined
+  const showFindBar =
+    findOpen &&
+    note !== null &&
+    onFindQueryChange !== undefined &&
+    onFindReplacementChange !== undefined &&
+    onToggleFindCase !== undefined
+
   return (
     <box
       style={{
@@ -71,7 +383,7 @@ export function Editor({
         flexDirection: "column",
         border: true,
         borderStyle: "rounded",
-        borderColor: focused ? theme.borderFocus : theme.border,
+        borderColor: focused || showFindBar ? theme.borderFocus : theme.border,
         backgroundColor: theme.panelAlt,
       }}
     >
@@ -122,6 +434,21 @@ export function Editor({
               }
             }}
           />
+          {showFindBar ? (
+            <FindBar
+              query={find.query}
+              replacement={find.replacement}
+              replaceOpen={find.replaceOpen}
+              focus={find.focus}
+              caseSensitive={find.caseSensitive}
+              result={find.result}
+              width={findBarWidth}
+              compact={findBarCompact}
+              onQueryChange={onFindQueryChange}
+              onReplacementChange={onFindReplacementChange}
+              onToggleCase={onToggleFindCase}
+            />
+          ) : null}
         </>
       ) : folder ? (
         <FolderPanel folder={folder} noteCount={folderNoteCount} />

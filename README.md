@@ -126,6 +126,14 @@ export TOTE_OPENCODE=0
 | `g` | Notes list | Open Git mode |
 | `?` | Notes list | Show keyboard shortcuts |
 | `Tab` | List / editor | Switch focus |
+| `Cmd+F` / `Ctrl+F` | Editor | Find in the note |
+| `Enter` / `Shift+Enter` | Find | Next / previous match |
+| `Tab` | Find | Switch between Find and Replace |
+| `Cmd+Alt+F` | Editor | Open Find with the Replace field |
+| `Enter` | Replace | Replace the current match |
+| `Cmd+Enter` / `Cmd+Alt+Enter` | Find | Replace all matches |
+| `Cmd+Alt+C` | Find | Toggle case-sensitive matching |
+| `Esc` | Find | Close Find and return to the editor |
 | `Esc` | Editor | Save and return to the list |
 | `Esc` | Search / dialog | Cancel |
 | `Ctrl+S` | Anywhere | Save immediately |
@@ -213,13 +221,14 @@ src/
   index.tsx          # renderer + app bootstrap
   app.tsx            # layout, modes, keyboard routing
   theme.ts
-  components/        # header, list, editor, status bar, dialogs, git view
+  components/        # header, list, editor, find bar, status bar, dialogs, git view
   hooks/use-notes.ts # loading, folders, moves, and autosave state
   hooks/use-git.ts   # workspaces, projects, branches, and checkout state
   lib/notes.ts       # Markdown file and folder store
   lib/git.ts         # config and git commands
   lib/path-completion.ts # path suggestions and home expansion
   lib/opencode.ts    # Ghostty OpenCode split helper
+  lib/find.ts        # in-note find and replace helpers
   lib/tree.ts        # folder tree rows and note counts
   lib/text.ts        # titles, slugs, formatting
 tests/
@@ -227,6 +236,7 @@ tests/
   tree.test.ts
   text.test.ts
   git.test.ts
+  find.test.ts
   path-completion.test.ts
   app.test.tsx
 ```

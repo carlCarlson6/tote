@@ -3,6 +3,7 @@ export type AppMode = "notes" | "git"
 export type Mode =
   | "list"
   | "editor"
+  | "find"
   | "search"
   | "help"
   | "confirm-delete"

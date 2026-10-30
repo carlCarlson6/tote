@@ -16,6 +16,7 @@ const notesShortcuts: Array<[string, string]> = [
   ["f", "new folder"],
   ["m", "move note or folder"],
   ["cmd+c / c", "copy note / selection"],
+  ["cmd+f", "find & replace in note"],
   ["/", "search notes"],
   ["d / x", "delete note or folder"],
   ["b", "toggle sidebar"],

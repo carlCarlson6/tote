@@ -16,7 +16,8 @@ type StatusBarProps = {
 
 const notesHints: Record<Mode, string> = {
   list: "j/k enter · n new · f folder · m move · / find · b sidebar · g git · ? help",
-  editor: "esc back · tab list · ctrl+s save · ctrl+c quit",
+  editor: "esc back · tab list · ⌘f find · ctrl+s save · ctrl+c quit",
+  find: "enter next · shift+enter prev · tab replace · ⌘↵ all · esc close",
   search: "↑/↓ results · enter open · esc cancel",
   help: "esc close",
   "confirm-delete": "y delete · n cancel",
