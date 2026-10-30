@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { ConfirmDialog } from "./components/confirm-dialog"
-import { Editor } from "./components/editor"
+import { Editor, type EditorFindHandle } from "./components/editor"
+import type { FindResult } from "./components/find-bar"
 import { GitView } from "./components/git-view"
 import { Header } from "./components/header"
 import { HelpOverlay } from "./components/help-overlay"
@@ -66,6 +67,7 @@ const SIDEBAR_MIN_WIDTH = 26
 const SIDEBAR_MAX_WIDTH = 60
 const SIDEBAR_DEFAULT_WIDTH = 34
 const SIDEBAR_RESIZE_STEP = 4
+const EMPTY_FIND_RESULT: FindResult = { index: -1, total: 0 }
 
 export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppProps) {
   const renderer = useRenderer()
@@ -117,6 +119,12 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   const [appMode, setAppMode] = useState<AppMode>("notes")
   const [mode, setMode] = useState<Mode>("list")
   const [query, setQuery] = useState("")
+  const [findQuery, setFindQuery] = useState("")
+  const [findReplacement, setFindReplacement] = useState("")
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false)
+  const [findFocus, setFindFocus] = useState<"query" | "replace">("query")
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false)
+  const [findResult, setFindResult] = useState<FindResult>(EMPTY_FIND_RESULT)
   const [selection, setSelection] = useState<SidebarSelection | null>(null)
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set())
   const [pendingDelete, setPendingDelete] = useState<SidebarSelection | null>(null)
@@ -137,6 +145,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const opencodeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const getEditorCopyTextRef = useRef<(() => string) | null>(null)
+  const editorFindRef = useRef<EditorFindHandle | null>(null)
   const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null)
 
   const visibleNotes = useMemo(() => filterNotes(notes, query), [notes, query])
@@ -405,6 +414,85 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     setQuery("")
     setMode("search")
   }, [])
+
+  const openFind = useCallback(() => {
+    if (!editorNote) {
+      return
+    }
+
+    editorFindRef.current?.begin()
+    setFindFocus("query")
+    setMode("find")
+  }, [editorNote])
+
+  const openReplace = useCallback(() => {
+    if (!editorNote) {
+      return
+    }
+
+    editorFindRef.current?.begin()
+    setFindReplaceOpen(true)
+    setFindFocus("query")
+    setMode("find")
+  }, [editorNote])
+
+  const closeFind = useCallback(() => {
+    editorFindRef.current?.close()
+    setMode("editor")
+  }, [])
+
+  const stepFind = useCallback(
+    (direction: 1 | -1) => {
+      const handle = editorFindRef.current
+      if (!handle) {
+        return
+      }
+
+      setFindResult(
+        direction === 1
+          ? handle.next(findQuery, findCaseSensitive)
+          : handle.previous(findQuery, findCaseSensitive),
+      )
+    },
+    [findQuery, findCaseSensitive],
+  )
+
+  const replaceFindMatch = useCallback(() => {
+    const handle = editorFindRef.current
+    if (!handle) {
+      return
+    }
+
+    setFindResult(handle.replace(findQuery, findReplacement, findCaseSensitive))
+  }, [findQuery, findReplacement, findCaseSensitive])
+
+  const replaceAllFindMatches = useCallback(() => {
+    const handle = editorFindRef.current
+    if (!handle) {
+      return
+    }
+
+    setFindResult(handle.replaceAll(findQuery, findReplacement, findCaseSensitive))
+  }, [findQuery, findReplacement, findCaseSensitive])
+
+  const toggleFindCase = useCallback(() => {
+    setFindCaseSensitive((current) => !current)
+  }, [])
+
+  useEffect(() => {
+    if (mode !== "find") {
+      return
+    }
+
+    if (!editorNote) {
+      setMode("editor")
+      return
+    }
+
+    setFindResult(
+      editorFindRef.current?.search(findQuery, findCaseSensitive) ?? EMPTY_FIND_RESULT,
+    )
+  }, [mode, findQuery, findCaseSensitive, editorNote?.id])
 
   const openNewFolder = useCallback(() => {
     folderDraftRef.current = ""
@@ -744,6 +832,9 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     () => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width - 30)),
     [width],
   )
+  const editorWidth = width - (sidebarOpen ? sidebarWidth + 1 : 0)
+  const findBarWidth = editorWidth >= 64 ? 52 : undefined
+  const findBarCompact = editorWidth < 48
 
   useEffect(() => {
     setSidebarWidth((current) =>
@@ -810,8 +901,97 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   }, [renderer, saveAllSync, opencodeSplit])
 
   useKeyboard((key) => {
+    const commandKey = key.super === true || key.ctrl === true
+    const optionKey = key.option === true || key.meta === true
+
+    if (key.ctrl && key.name === "c" && !key.shift) {
+      key.preventDefault()
+      void quit()
+      return
+    }
+
+    if (key.ctrl && key.name === "s") {
+      key.preventDefault()
+      void saveNow()
+      return
+    }
+
+    if (mode === "find") {
+      if (key.name === "return" && commandKey) {
+        key.preventDefault()
+        if (!key.repeated) {
+          replaceAllFindMatches()
+        }
+        return
+      }
+
+      if (key.name === "f" && commandKey && optionKey) {
+        key.preventDefault()
+        setFindReplaceOpen(true)
+        setFindFocus("replace")
+        return
+      }
+
+      if (key.name === "f" && commandKey) {
+        key.preventDefault()
+        setFindFocus("query")
+        return
+      }
+
+      if (key.name === "c" && commandKey && optionKey) {
+        key.preventDefault()
+        toggleFindCase()
+        return
+      }
+
+      if (key.name === "escape") {
+        key.preventDefault()
+        closeFind()
+        return
+      }
+
+      if (key.name === "tab") {
+        key.preventDefault()
+        if (!findReplaceOpen) {
+          setFindReplaceOpen(true)
+          setFindFocus("replace")
+        } else {
+          setFindFocus((current) => (current === "query" ? "replace" : "query"))
+        }
+        return
+      }
+
+      if (key.name === "return") {
+        key.preventDefault()
+        if (!key.repeated) {
+          if (findFocus === "replace") {
+            replaceFindMatch()
+          } else {
+            stepFind(key.shift ? -1 : 1)
+          }
+        }
+        return
+      }
+
+      return
+    }
+
+    if (mode === "editor" && key.name === "f" && commandKey) {
+      key.preventDefault()
+      if (!key.repeated) {
+        if (optionKey) {
+          openReplace()
+        } else {
+          openFind()
+        }
+      }
+      return
+    }
+
     const copyChord =
-      key.name === "c" && (key.super === true || (key.ctrl && key.shift))
+      key.name === "c" &&
+      (key.super === true || (key.ctrl && key.shift)) &&
+      !optionKey
 
     if (copyChord) {
       if (mode === "editor") {
@@ -839,17 +1019,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       return
     }
 
-    if (key.ctrl && key.name === "c") {
-      key.preventDefault()
-      void quit()
-      return
-    }
-
-    if (key.ctrl && key.name === "s") {
-      key.preventDefault()
-      void saveNow()
-      return
-    }
 
     if (appMode === "git") {
       if (mode === "help") {
@@ -1365,6 +1534,24 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
               hasNotes={notes.length > 0}
               onChange={handleEditorChange}
               getCopyTextRef={getEditorCopyTextRef}
+              find={
+                mode === "find"
+                  ? {
+                      query: findQuery,
+                      replacement: findReplacement,
+                      replaceOpen: findReplaceOpen,
+                      focus: findFocus,
+                      caseSensitive: findCaseSensitive,
+                      result: findResult,
+                    }
+                  : undefined
+              }
+              findBarWidth={findBarWidth}
+              findBarCompact={findBarCompact}
+              findRef={editorFindRef}
+              onFindQueryChange={setFindQuery}
+              onFindReplacementChange={setFindReplacement}
+              onToggleFindCase={toggleFindCase}
             />
           </>
         ) : (

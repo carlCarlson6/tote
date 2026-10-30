@@ -881,4 +881,201 @@ describe("tote app", () => {
       })
     }
   })
+
+  test("finds matches with cmd+f and restores the editor on escape", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "find.md")
+    await writeFile(file, "# Find me\n\nbody one body two body three")
+
+    const setup = await testRender(<App notesDir={dir} />, {
+      width: 100,
+      height: 30,
+      kittyKeyboard: true,
+    })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Find me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("f", { super: true })
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("find in note"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("body")
+      })
+
+      await pump(setup, (frame) => frame.includes("1 of 3"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("2 of 3"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN", { shift: true })
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("1 of 3"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("ESCAPE")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      const closed = await pump(
+        setup,
+        (frame) => frame.includes("esc back") && !frame.includes("find in note"),
+      )
+      expect(closed).not.toContain("find in note")
+
+      await act(async () => {
+        await setup.mockInput.typeText("X")
+        await eventually(async () => (await readFile(file, "utf8")).includes("X"))
+      })
+      expect(await readFile(file, "utf8")).toContain("X")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("replaces the current match and all remaining matches", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "replace.md")
+    await writeFile(file, "# Replace me\n\ncat cat cat")
+
+    const setup = await testRender(<App notesDir={dir} />, {
+      width: 100,
+      height: 30,
+      kittyKeyboard: true,
+    })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Replace me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("f", { super: true, meta: true })
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(
+        setup,
+        (frame) => frame.includes("find in note") && frame.includes("replace with"),
+      )
+
+      await act(async () => {
+        await setup.mockInput.typeText("cat")
+      })
+      await pump(setup, (frame) => frame.includes("1 of 3"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("TAB")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("replace with"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("dog")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN", { super: true })
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("ESCAPE")
+        await eventually(async () => (await readFile(file, "utf8")).includes("dog dog dog"))
+      })
+
+      expect(await readFile(file, "utf8")).toBe("# Replace me\n\ndog dog dog")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("toggles case-sensitive finding with cmd+alt+c", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "case.md"), "# Case test\n\nBody body")
+
+    const setup = await testRender(<App notesDir={dir} />, {
+      width: 100,
+      height: 30,
+      kittyKeyboard: true,
+    })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Case test"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("f", { super: true })
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("find in note"))
+
+      await act(async () => {
+        await setup.mockInput.typeText("Body")
+      })
+      await pump(setup, (frame) => frame.includes("1 of 2"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("c", { super: true, meta: true })
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("1 of 1"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("c", { super: true, meta: true })
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("1 of 2"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
 })
