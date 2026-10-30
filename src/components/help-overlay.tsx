@@ -16,6 +16,8 @@ const shortcuts: Array<[string, string]> = [
   ["cmd+c / c", "copy note / selection"],
   ["/", "search notes"],
   ["d / x", "delete note or folder"],
+  ["b", "toggle sidebar"],
+  ["+ / -", "resize sidebar"],
   ["tab", "switch list / editor"],
   ["esc", "back / cancel"],
   ["ctrl+s", "save now"],

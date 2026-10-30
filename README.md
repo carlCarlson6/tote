@@ -120,6 +120,8 @@ export TOTE_OPENCODE=0
 | `Cmd+C` / `Ctrl+Shift+C` | Notes list / editor | Copy note contents, or the editor selection |
 | `c` | Notes list | Copy the selected note's contents |
 | `d` / `x` | Notes list | Delete note or folder (asks for confirmation) |
+| `b` | Notes list | Toggle the note list sidebar |
+| `+` / `-` | Notes list | Widen / narrow the sidebar |
 | `/` | Notes list | Search titles and contents |
 | `?` | Notes list | Show keyboard shortcuts |
 | `Tab` | List / editor | Switch focus |

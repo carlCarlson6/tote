@@ -522,4 +522,99 @@ describe("tote app", () => {
       })
     }
   })
+
+  test("toggles the sidebar with b", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "note.md"), "# Toggle me")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Toggle me"))
+      expect(setup.renderer.root.findDescendantById("note-list")).toBeDefined()
+
+      await act(async () => {
+        setup.mockInput.pressKey("b")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      expect(setup.renderer.root.findDescendantById("note-list")).toBeUndefined()
+
+      await act(async () => {
+        setup.mockInput.pressKey("b")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      expect(setup.renderer.root.findDescendantById("note-list")).toBeDefined()
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("resizes the sidebar with +/-", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "note.md"), "# Resize me")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Resize me"))
+      const initialWidth = setup.renderer.root.findDescendantById("note-list")?.width
+      expect(initialWidth).toBe(34)
+
+      await act(async () => {
+        setup.mockInput.pressKey("+")
+      })
+      await setup.waitFor(
+        () => setup.renderer.root.findDescendantById("note-list")?.width === 38,
+      )
+      expect(setup.renderer.root.findDescendantById("note-list")?.width).toBe(38)
+
+      await act(async () => {
+        setup.mockInput.pressKey("-")
+      })
+      await setup.waitFor(
+        () => setup.renderer.root.findDescendantById("note-list")?.width === 34,
+      )
+      expect(setup.renderer.root.findDescendantById("note-list")?.width).toBe(34)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("resizes the sidebar by dragging the resizer", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "note.md"), "# Drag me")
+
+    const setup = await testRender(<App notesDir={dir} />, {
+      width: 100,
+      height: 30,
+      useMouse: true,
+    })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Drag me"))
+      const list = setup.renderer.root.findDescendantById("note-list")
+      expect(list).toBeDefined()
+      const startWidth = list!.width
+
+      await act(async () => {
+        await setup.mockMouse.drag(startWidth, 2, startWidth + 8, 2)
+      })
+      await setup.waitFor(
+        () =>
+          setup.renderer.root.findDescendantById("note-list")?.width === startWidth + 8,
+      )
+
+      expect(setup.renderer.root.findDescendantById("note-list")?.width).toBe(startWidth + 8)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
 })
