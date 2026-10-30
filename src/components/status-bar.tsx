@@ -13,7 +13,7 @@ type StatusBarProps = {
 }
 
 const hints: Record<Mode, string> = {
-  list: "j/k enter · n new · f folder · m move · / find · ? help",
+  list: "j/k enter · n new · f folder · m move · / find · b sidebar · ? help",
   editor: "esc back · tab list · ctrl+s save · ctrl+c quit",
   search: "↑/↓ results · enter open · esc cancel",
   help: "esc close",

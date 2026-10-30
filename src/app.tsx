@@ -33,8 +33,14 @@ type MoveSource =
   | { kind: "note"; id: string; folder: string; label: string }
   | { kind: "folder"; path: string; label: string }
 
+type ResizeMouseEvent = { x: number }
+
 const MIN_WIDTH = 56
 const MIN_HEIGHT = 16
+const SIDEBAR_MIN_WIDTH = 26
+const SIDEBAR_MAX_WIDTH = 60
+const SIDEBAR_DEFAULT_WIDTH = 34
+const SIDEBAR_RESIZE_STEP = 4
 
 export function App({ notesDir, copyText }: AppProps) {
   const renderer = useRenderer()
@@ -70,11 +76,14 @@ export function App({ notesDir, copyText }: AppProps) {
   const [moveSource, setMoveSource] = useState<MoveSource | null>(null)
   const [moveIndex, setMoveIndex] = useState(0)
   const [copyState, setCopyState] = useState<CopyState>("idle")
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
   const folderDraftRef = useRef("")
   const movingRef = useRef(false)
   const quittingRef = useRef(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const getEditorCopyTextRef = useRef<(() => string) | null>(null)
+  const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null)
 
   const visibleNotes = useMemo(() => filterNotes(notes, query), [notes, query])
   const rows = useMemo<TreeRow[]>(() => {
@@ -521,6 +530,58 @@ export function App({ notesDir, copyText }: AppProps) {
     [update],
   )
 
+  const maxSidebarWidth = useMemo(
+    () => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width - 30)),
+    [width],
+  )
+
+  useEffect(() => {
+    setSidebarWidth((current) =>
+      Math.min(maxSidebarWidth, Math.max(SIDEBAR_MIN_WIDTH, current)),
+    )
+  }, [maxSidebarWidth])
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((open) => !open)
+  }, [])
+
+  const adjustSidebarWidth = useCallback(
+    (delta: number) => {
+      if (!sidebarOpen) return
+      setSidebarWidth((current) =>
+        Math.min(
+          maxSidebarWidth,
+          Math.max(SIDEBAR_MIN_WIDTH, current + delta),
+        ),
+      )
+    },
+    [sidebarOpen, maxSidebarWidth],
+  )
+
+  const handleResizerMouseDown = useCallback(
+    (event: ResizeMouseEvent) => {
+      sidebarDragRef.current = {
+        startX: event.x,
+        startWidth: sidebarWidth,
+      }
+    },
+    [sidebarWidth],
+  )
+
+  const handleResizerDrag = useCallback(
+    (event: ResizeMouseEvent) => {
+      const drag = sidebarDragRef.current
+      if (!drag) return
+      const next = drag.startWidth + (event.x - drag.startX)
+      setSidebarWidth(Math.min(maxSidebarWidth, Math.max(SIDEBAR_MIN_WIDTH, next)))
+    },
+    [maxSidebarWidth],
+  )
+
+  const handleResizerDragEnd = useCallback(() => {
+    sidebarDragRef.current = null
+  }, [])
+
   useEffect(() => {
     const handleSignal = () => {
       saveAllSync()
@@ -680,7 +741,9 @@ export function App({ notesDir, copyText }: AppProps) {
       if (key.name === "up") {
         key.preventDefault()
         moveSelection(-1)
+        return
       }
+
       return
     }
 
@@ -712,6 +775,20 @@ export function App({ notesDir, copyText }: AppProps) {
       case "q":
         key.preventDefault()
         void quit()
+        break
+      case "b":
+        key.preventDefault()
+        toggleSidebar()
+        break
+      case "+":
+      case "=":
+        key.preventDefault()
+        adjustSidebarWidth(SIDEBAR_RESIZE_STEP)
+        break
+      case "-":
+      case "_":
+        key.preventDefault()
+        adjustSidebarWidth(-SIDEBAR_RESIZE_STEP)
         break
       case "tab":
         key.preventDefault()
@@ -833,7 +910,7 @@ export function App({ notesDir, copyText }: AppProps) {
     >
       <Header noteCount={notes.length} folderCount={folders.length} />
 
-      <box style={{ flexGrow: 1, flexDirection: "row", gap: 1, minHeight: 0 }}>
+      <box style={{ flexGrow: 1, flexDirection: "row", gap: 0, minHeight: 0 }}>
         <NoteList
           rows={rows}
           totalCount={notes.length}
@@ -842,7 +919,21 @@ export function App({ notesDir, copyText }: AppProps) {
           searching={mode === "search"}
           query={query}
           onQueryChange={setQuery}
+          width={sidebarWidth}
+          visible={sidebarOpen}
         />
+        {sidebarOpen ? (
+          <box
+            style={{
+              width: 1,
+              height: "100%",
+              backgroundColor: theme.border,
+            }}
+            onMouseDown={handleResizerMouseDown}
+            onMouseDrag={handleResizerDrag}
+            onMouseDragEnd={handleResizerDragEnd}
+          />
+        ) : null}
         <Editor
           note={editorNote}
           folder={selectedFolder}

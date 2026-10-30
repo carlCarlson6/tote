@@ -12,6 +12,8 @@ type NoteListProps = {
   searching: boolean
   query: string
   onQueryChange: (value: string) => void
+  width?: number
+  visible?: boolean
 }
 
 export function NoteList({
@@ -22,6 +24,8 @@ export function NoteList({
   searching,
   query,
   onQueryChange,
+  width = 34,
+  visible = true,
 }: NoteListProps) {
   const scrollRef = useRef<ScrollBoxRenderable>(null)
 
@@ -31,12 +35,17 @@ export function NoteList({
     }
   }, [selectedKey, rows.length])
 
+  if (!visible) {
+    return null
+  }
+
   const countLabel = searching ? `${rows.length}/${totalCount}` : String(totalCount)
 
   return (
     <box
+      id="note-list"
+      width={width}
       style={{
-        width: 34,
         minWidth: 26,
         height: "100%",
         flexDirection: "column",
