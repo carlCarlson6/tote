@@ -83,6 +83,11 @@ When you run `tote` inside [Ghostty](https://ghostty.org/) on macOS, it
 automatically opens a right-hand split running [OpenCode](https://opencode.ai/)
 in the current working directory. The split closes when you quit `tote`.
 
+Press `o` on a note in the list to start a new OpenCode session with its
+contents as the first prompt. Press `Cmd+O` to send it to the session currently
+open in the split. Focus stays in `tote`, so you can keep browsing while
+OpenCode works.
+
 ```
 ┌ tote ───────────────┬─ OpenCode ───────────┐
 │ Notes               │                      │
@@ -119,6 +124,8 @@ export TOTE_OPENCODE=0
 | `m` | Notes list | Move the selected note or folder |
 | `Cmd+C` / `Ctrl+Shift+C` | Notes list / editor | Copy note contents, or the editor selection |
 | `c` | Notes list | Copy the selected note's contents |
+| `o` | Notes list | Send the selected note to a new OpenCode session |
+| `Cmd+O` | Notes list / editor | Send the note to the current OpenCode session |
 | `d` / `x` | Notes list | Delete note or folder (asks for confirmation) |
 | `b` | Notes list | Toggle the note list sidebar |
 | `+` / `-` | Notes list | Widen / narrow the sidebar |
@@ -219,7 +226,7 @@ src/
   lib/notes.ts       # Markdown file and folder store
   lib/git.ts         # config and git commands
   lib/path-completion.ts # path suggestions and home expansion
-  lib/opencode.ts    # Ghostty OpenCode split helper
+  lib/opencode.ts    # Ghostty OpenCode split and prompt helper
   lib/tree.ts        # folder tree rows and note counts
   lib/text.ts        # titles, slugs, formatting
 tests/
@@ -234,6 +241,3 @@ tests/
 ## Not included in this version
 
 Markdown preview, tags, backlinks, sync, and external-editor integration.
-
-Future idea: send the current note's contents into the OpenCode split as a
-prompt with a single keybinding.

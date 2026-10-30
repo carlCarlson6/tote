@@ -516,6 +516,144 @@ describe("tote app", () => {
     }
   })
 
+  test("starts a new OpenCode session with o", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "prompt.md"), "# Prompt me\n\nDo the thing.")
+    const scripts: string[] = []
+
+    const setup = await testRender(
+      <App
+        notesDir={dir}
+        opencodeSplit={{ terminalId: "terminal-id-123" }}
+        opencodeRunner={(script) => {
+          scripts.push(script)
+          return ""
+        }}
+      />,
+      { width: 100, height: 30 },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Prompt me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("o")
+        await eventually(() => scripts.length === 1)
+      })
+
+      expect(scripts[0]).toContain('terminal id "terminal-id-123"')
+      expect(scripts[0]).toContain('send key "x" modifiers "control"')
+      expect(scripts[0]).toContain('send key "n"')
+      expect(scripts[0]).toContain("Prompt me")
+      expect(scripts[0]).toContain("Do the thing.")
+      await pump(setup, (frame) => frame.includes("sent to OpenCode"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("sends to the current OpenCode session with cmd+o", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "prompt.md"), "# Current session\n\nKeep going.")
+    const scripts: string[] = []
+
+    const setup = await testRender(
+      <App
+        notesDir={dir}
+        opencodeSplit={{ terminalId: "terminal-id-123" }}
+        opencodeRunner={(script) => {
+          scripts.push(script)
+          return ""
+        }}
+      />,
+      { width: 100, height: 30, kittyKeyboard: true },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Current session"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("o", { super: true })
+        await eventually(() => scripts.length === 1)
+      })
+
+      expect(scripts[0]).toContain('terminal id "terminal-id-123"')
+      expect(scripts[0]).not.toContain('modifiers "control"')
+      expect(scripts[0]).toContain("Keep going.")
+      await pump(setup, (frame) => frame.includes("sent to OpenCode"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("sends the open note to the current session with cmd+o in the editor", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "prompt.md"), "# Editor prompt\n\nBody from editor.")
+    const scripts: string[] = []
+
+    const setup = await testRender(
+      <App
+        notesDir={dir}
+        opencodeSplit={{ terminalId: "terminal-id-123" }}
+        opencodeRunner={(script) => {
+          scripts.push(script)
+          return ""
+        }}
+      />,
+      { width: 100, height: 30, kittyKeyboard: true },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Editor prompt"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("o", { super: true })
+        await eventually(() => scripts.length === 1)
+      })
+
+      expect(scripts[0]).not.toContain('modifiers "control"')
+      expect(scripts[0]).toContain("Body from editor.")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("reports when OpenCode is unavailable", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "prompt.md"), "# No split")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("No split"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("o")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await pump(setup, (frame) => frame.includes("no OpenCode split"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
   test("filters notes with / and opens a result", async () => {
     const dir = await tempDir()
     await writeFile(join(dir, "alpha.md"), "# Alpha\n\napple")

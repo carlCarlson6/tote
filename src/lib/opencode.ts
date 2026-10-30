@@ -52,6 +52,82 @@ export function findOpencode(): string {
   return "opencode"
 }
 
+function appleScriptString(value: string): string {
+  const sanitized = value
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+
+  const escaped = sanitized
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t")
+
+  return `"${escaped}"`
+}
+
+export type OpencodePromptTarget = "current" | "new"
+
+export type SendOpencodePromptOptions = {
+  target?: OpencodePromptTarget
+  runner?: AppleScriptRunner
+}
+
+export function buildOpencodePromptScript(
+  terminalId: string,
+  text: string,
+  target: OpencodePromptTarget = "current",
+): string {
+  const lines = [
+    'tell application "Ghostty"',
+    `    set targetTerm to terminal id ${appleScriptString(terminalId)}`,
+  ]
+
+  if (target === "new") {
+    // OpenCode's default new-session keybind is <leader>n, with ctrl+x as
+    // the leader. Give the TUI a moment to switch before pasting.
+    lines.push(
+      '    send key "x" modifiers "control" to targetTerm',
+      '    send key "n" to targetTerm',
+      "    delay 0.15",
+    )
+  }
+
+  lines.push(
+    `    input text ${appleScriptString(text)} to targetTerm`,
+    '    send key "enter" to targetTerm',
+    "end tell",
+  )
+
+  return lines.join("\n")
+}
+
+export async function sendOpencodePrompt(
+  split: OpencodeSplit | null | undefined,
+  text: string,
+  options: SendOpencodePromptOptions = {},
+): Promise<boolean> {
+  if (!split || !text.trim()) {
+    return false
+  }
+
+  const script = buildOpencodePromptScript(
+    split.terminalId,
+    text,
+    options.target ?? "current",
+  )
+  const runner = options.runner ?? defaultAsyncRunner
+
+  try {
+    await runner(script)
+    return true
+  } catch (error) {
+    console.warn("tote: could not send prompt to OpenCode:", error)
+    return false
+  }
+}
+
 export async function createOpencodeSplit(
   cwd: string,
   runner: AppleScriptRunner = defaultAsyncRunner,

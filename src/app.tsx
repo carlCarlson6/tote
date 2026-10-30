@@ -19,7 +19,7 @@ import {
   listPathCompletions,
   type PathCompletion,
 } from "./lib/path-completion"
-import { filterNotes, noteTitle, parentFolder } from "./lib/notes"
+import { filterNotes, noteTitle, parentFolder, type Note } from "./lib/notes"
 import {
   buildTreeRows,
   countNotesInFolder,
@@ -28,10 +28,21 @@ import {
   rowKey,
   type TreeRow,
 } from "./lib/tree"
-import { closeOpencodeSplit, type OpencodeSplit } from "./lib/opencode"
+import {
+  closeOpencodeSplit,
+  sendOpencodePrompt,
+  type AppleScriptRunner,
+  type OpencodeSplit,
+} from "./lib/opencode"
 import { countWords } from "./lib/text"
 import { theme } from "./theme"
-import type { AppMode, CopyState, Mode, SidebarSelection } from "./types"
+import type {
+  AppMode,
+  CopyState,
+  Mode,
+  OpencodeState,
+  SidebarSelection,
+} from "./types"
 
 type AppProps = {
   notesDir: string
@@ -39,6 +50,8 @@ type AppProps = {
   copyText?: ClipboardWriter
   /** Optional Ghostty split running OpenCode; closed on quit. */
   opencodeSplit?: OpencodeSplit | null
+  /** Injection point for tests; defaults to AppleScript. */
+  opencodeRunner?: AppleScriptRunner
 }
 
 type MoveSource =
@@ -54,7 +67,7 @@ const SIDEBAR_MAX_WIDTH = 60
 const SIDEBAR_DEFAULT_WIDTH = 34
 const SIDEBAR_RESIZE_STEP = 4
 
-export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
+export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppProps) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   const clipboard = useMemo(() => createAppClipboard(renderer), [renderer])
@@ -110,6 +123,7 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
   const [moveSource, setMoveSource] = useState<MoveSource | null>(null)
   const [moveIndex, setMoveIndex] = useState(0)
   const [copyState, setCopyState] = useState<CopyState>("idle")
+  const [opencodeState, setOpencodeState] = useState<OpencodeState>("idle")
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
   const folderDraftRef = useRef("")
@@ -121,6 +135,7 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
   const movingRef = useRef(false)
   const quittingRef = useRef(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const opencodeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const getEditorCopyTextRef = useRef<(() => string) | null>(null)
   const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null)
 
@@ -167,6 +182,9 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current)
       }
+      if (opencodeTimerRef.current) {
+        clearTimeout(opencodeTimerRef.current)
+      }
       void clipboard.dispose()
     }
   }, [clipboard])
@@ -175,10 +193,31 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current)
     }
+    if (opencodeTimerRef.current) {
+      clearTimeout(opencodeTimerRef.current)
+      opencodeTimerRef.current = null
+    }
 
+    setOpencodeState("idle")
     setCopyState(state)
     copyTimerRef.current = setTimeout(() => {
       setCopyState("idle")
+    }, 1_800)
+  }, [])
+
+  const flashOpencodeState = useCallback((state: OpencodeState) => {
+    if (opencodeTimerRef.current) {
+      clearTimeout(opencodeTimerRef.current)
+    }
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+
+    setCopyState("idle")
+    setOpencodeState(state)
+    opencodeTimerRef.current = setTimeout(() => {
+      setOpencodeState("idle")
     }, 1_800)
   }, [])
 
@@ -211,6 +250,32 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
       void copyTextToClipboard(note.content)
     }
   }, [selection, notes, copyTextToClipboard])
+
+  const sendNoteToOpencode = useCallback(
+    async (note: Note | null, newSession: boolean) => {
+      if (!note) {
+        return
+      }
+
+      if (!note.content.trim()) {
+        flashOpencodeState("empty")
+        return
+      }
+
+      if (!opencodeSplit) {
+        flashOpencodeState("unavailable")
+        return
+      }
+
+      flashOpencodeState("sending")
+      const sent = await sendOpencodePrompt(opencodeSplit, note.content, {
+        target: newSession ? "new" : "current",
+        runner: opencodeRunner,
+      })
+      flashOpencodeState(sent ? "sent" : "failed")
+    },
+    [opencodeSplit, opencodeRunner, flashOpencodeState],
+  )
 
   const selectRow = useCallback(
     (row: TreeRow) => {
@@ -760,6 +825,20 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
       return
     }
 
+    const opencodeChord =
+      key.name === "o" && (key.super === true || (key.ctrl && key.shift))
+
+    if (opencodeChord) {
+      if (
+        appMode === "notes" &&
+        (mode === "list" || mode === "search" || mode === "editor")
+      ) {
+        key.preventDefault()
+        void sendNoteToOpencode(editorNote, false)
+      }
+      return
+    }
+
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
       void quit()
@@ -1120,6 +1199,10 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
         key.preventDefault()
         copySelectedNote()
         break
+      case "o":
+        key.preventDefault()
+        void sendNoteToOpencode(editorNote, true)
+        break
       case "d":
       case "x":
         key.preventDefault()
@@ -1303,6 +1386,7 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
         lastSavedAt={lastSavedAt}
         wordCount={wordCount}
         copyState={copyState}
+        opencodeState={opencodeState}
         gitStatusMessage={gitStatusMessage}
       />
 

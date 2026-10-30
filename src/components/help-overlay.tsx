@@ -16,6 +16,8 @@ const notesShortcuts: Array<[string, string]> = [
   ["f", "new folder"],
   ["m", "move note or folder"],
   ["cmd+c / c", "copy note / selection"],
+  ["o", "send note to a new OpenCode session"],
+  ["cmd+o", "send note to the current OpenCode session"],
   ["/", "search notes"],
   ["d / x", "delete note or folder"],
   ["b", "toggle sidebar"],

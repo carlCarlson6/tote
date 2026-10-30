@@ -17,6 +17,14 @@ export type SidebarSelection =
 
 export type CopyState = "idle" | "copied" | "failed"
 
+export type OpencodeState =
+  | "idle"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "unavailable"
+  | "empty"
+
 export type Workspace = {
   id: string
   name: string

@@ -1,7 +1,7 @@
 import type { SaveState } from "../hooks/use-notes"
 import { formatClock } from "../lib/text"
 import { theme } from "../theme"
-import type { AppMode, CopyState, Mode } from "../types"
+import type { AppMode, CopyState, Mode, OpencodeState } from "../types"
 
 type StatusBarProps = {
   appMode: AppMode
@@ -11,11 +11,12 @@ type StatusBarProps = {
   lastSavedAt: number | null
   wordCount: number
   copyState: CopyState
+  opencodeState: OpencodeState
   gitStatusMessage: string | null
 }
 
 const notesHints: Record<Mode, string> = {
-  list: "j/k enter · n new · f folder · m move · / find · b sidebar · g git · ? help",
+  list: "j/k enter · n new · f folder · m move · o new · ⌘o current · / find · ? help",
   editor: "esc back · tab list · ctrl+s save · ctrl+c quit",
   search: "↑/↓ results · enter open · esc cancel",
   help: "esc close",
@@ -44,6 +45,7 @@ export function StatusBar({
   lastSavedAt,
   wordCount,
   copyState,
+  opencodeState,
   gitStatusMessage,
 }: StatusBarProps) {
   const hint =
@@ -57,6 +59,7 @@ export function StatusBar({
     lastSavedAt,
     wordCount,
     copyState,
+    opencodeState,
     gitStatusMessage,
   )
 
@@ -88,6 +91,7 @@ function getIndicator(
   lastSavedAt: number | null,
   wordCount: number,
   copyState: CopyState,
+  opencodeState: OpencodeState,
   gitStatusMessage: string | null,
 ): { label: string; color: string } {
   if (copyState === "copied") {
@@ -96,6 +100,22 @@ function getIndicator(
 
   if (copyState === "failed") {
     return { label: "● copy failed", color: theme.danger }
+  }
+
+  switch (opencodeState) {
+    case "sending":
+      return { label: "◌ sending to OpenCode…", color: theme.warning }
+    case "sent":
+      return { label: "✓ sent to OpenCode", color: theme.success }
+    case "unavailable":
+      return { label: "● no OpenCode split", color: theme.warning }
+    case "empty":
+      return { label: "● note is empty", color: theme.warning }
+    case "failed":
+      return { label: "● OpenCode failed", color: theme.danger }
+    case "idle":
+    default:
+      break
   }
 
   if (appMode === "git") {
