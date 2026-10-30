@@ -156,8 +156,8 @@ choose between suggestions. Search starts from your home directory: `~` is
 expanded to home, and a bare name like `code` means `~/code`. Paths inside
 your home are stored with the `~` prefix.
 
-Workspaces are stored in `~/.config/tote/workspaces.json` (or
-`$XDG_CONFIG_HOME/tote/workspaces.json` if set).
+Workspaces are stored in `~/.tote/config/workspaces.json`. Set
+`TOTE_CONFIG_DIR` to use a different config directory.
 
 Select a folder with `j` / `k`, then press `m` to move the whole folder (and
 everything inside it) into another folder. Pressing `n` while a folder is

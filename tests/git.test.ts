@@ -14,7 +14,7 @@ import {
 import type { Workspace } from "../src/types"
 
 const tempDirs: string[] = []
-let originalXdgConfigHome: string | undefined
+let originalConfigDir: string | undefined
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "tote-git-"))
@@ -23,13 +23,13 @@ async function tempDir(): Promise<string> {
 }
 
 beforeEach(async () => {
-  originalXdgConfigHome = process.env.XDG_CONFIG_HOME
+  originalConfigDir = process.env.TOTE_CONFIG_DIR
   const configDir = await tempDir()
-  process.env.XDG_CONFIG_HOME = configDir
+  process.env.TOTE_CONFIG_DIR = configDir
 })
 
 afterEach(async () => {
-  process.env.XDG_CONFIG_HOME = originalXdgConfigHome
+  process.env.TOTE_CONFIG_DIR = originalConfigDir
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -69,7 +69,7 @@ describe("git config", () => {
     await saveConfig(config)
     const loaded = await loadConfig()
     expect(loaded.workspaces).toEqual(config.workspaces)
-    expect(configPath()).toEndWith(join("tote", "workspaces.json"))
+    expect(configPath()).toEndWith("workspaces.json")
   })
 })
 

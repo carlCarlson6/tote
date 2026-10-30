@@ -11,12 +11,12 @@ export type GitConfig = {
 const CONFIG_FILE = "workspaces.json"
 
 function configDir(): string {
-  const xdgConfig = process.env.XDG_CONFIG_HOME?.trim()
-  if (xdgConfig) {
-    return join(resolve(expandHome(xdgConfig)), "tote")
+  const fromEnv = process.env.TOTE_CONFIG_DIR?.trim()
+  if (fromEnv) {
+    return resolve(expandHome(fromEnv))
   }
 
-  return join(homedir(), ".config", "tote")
+  return join(homedir(), ".tote", "config")
 }
 
 export function configPath(): string {
