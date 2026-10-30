@@ -112,7 +112,7 @@ export TOTE_OPENCODE=0
 | --- | --- | --- |
 | `j` / `k`, `↓` / `↑` | Notes list | Move selection |
 | `←` / `→` | Notes list | Collapse / expand a folder |
-| `g` / `G` | Notes list | Jump to first / last item |
+| `Home` / `End` | Notes list | Jump to first / last item |
 | `Enter` / `e` | Notes list | Open note, or collapse / expand folder |
 | `n` | Notes list | Create a note (inside the selected folder, if any) |
 | `f` | Notes list | Create a top-level folder (use `a/b` to nest) |
@@ -123,6 +123,7 @@ export TOTE_OPENCODE=0
 | `b` | Notes list | Toggle the note list sidebar |
 | `+` / `-` | Notes list | Widen / narrow the sidebar |
 | `/` | Notes list | Search titles and contents |
+| `g` | Notes list | Open Git mode |
 | `?` | Notes list | Show keyboard shortcuts |
 | `Tab` | List / editor | Switch focus |
 | `Esc` | Editor | Save and return to the list |
@@ -130,6 +131,33 @@ export TOTE_OPENCODE=0
 | `Ctrl+S` | Anywhere | Save immediately |
 | `q` | Notes list | Save and quit |
 | `Ctrl+C` | Anywhere | Save and quit |
+
+## Git mode
+
+Press `g` from the notes list to open the Git helper. It shows workspaces
+(folders you ask tote to watch), the git repositories inside each workspace,
+and each repository's local branches.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑` | Move selection |
+| `h` / `l`, `←` / `→` | Collapse / expand workspace or project |
+| `Home` / `End` | Jump to first / last item |
+| `Enter` / `e` | Toggle workspace/project, or check out a branch |
+| `a` | Add a workspace |
+| `d` | Remove the selected workspace |
+| `r` | Rescan the selected workspace or refresh branches |
+| `g` / `Esc` | Return to notes |
+| `?` | Show keyboard shortcuts |
+| `q` | Quit |
+
+While adding a workspace, `Tab` completes the selected path and `↑` / `↓`
+choose between suggestions. Search starts from your home directory: `~` is
+expanded to home, and a bare name like `code` means `~/code`. Paths inside
+your home are stored with the `~` prefix.
+
+Workspaces are stored in `~/.config/tote/workspaces.json` (or
+`$XDG_CONFIG_HOME/tote/workspaces.json` if set).
 
 Select a folder with `j` / `k`, then press `m` to move the whole folder (and
 everything inside it) into another folder. Pressing `n` while a folder is
@@ -185,15 +213,21 @@ src/
   index.tsx          # renderer + app bootstrap
   app.tsx            # layout, modes, keyboard routing
   theme.ts
-  components/        # header, list, editor, status bar, dialogs
+  components/        # header, list, editor, status bar, dialogs, git view
   hooks/use-notes.ts # loading, folders, moves, and autosave state
+  hooks/use-git.ts   # workspaces, projects, branches, and checkout state
   lib/notes.ts       # Markdown file and folder store
+  lib/git.ts         # config and git commands
+  lib/path-completion.ts # path suggestions and home expansion
+  lib/opencode.ts    # Ghostty OpenCode split helper
   lib/tree.ts        # folder tree rows and note counts
   lib/text.ts        # titles, slugs, formatting
 tests/
   notes.test.ts
   tree.test.ts
   text.test.ts
+  git.test.ts
+  path-completion.test.ts
   app.test.tsx
 ```
 

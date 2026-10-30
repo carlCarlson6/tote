@@ -1,41 +1,63 @@
 import type { SaveState } from "../hooks/use-notes"
 import { formatClock } from "../lib/text"
 import { theme } from "../theme"
-import type { CopyState, Mode } from "../types"
+import type { AppMode, CopyState, Mode } from "../types"
 
 type StatusBarProps = {
+  appMode: AppMode
   mode: Mode
   saveState: SaveState
   saveError: string | null
   lastSavedAt: number | null
   wordCount: number
   copyState: CopyState
+  gitStatusMessage: string | null
 }
 
-const hints: Record<Mode, string> = {
-  list: "j/k enter · n new · f folder · m move · / find · b sidebar · ? help",
+const notesHints: Record<Mode, string> = {
+  list: "j/k enter · n new · f folder · m move · / find · b sidebar · g git · ? help",
   editor: "esc back · tab list · ctrl+s save · ctrl+c quit",
   search: "↑/↓ results · enter open · esc cancel",
   help: "esc close",
   "confirm-delete": "y delete · n cancel",
   move: "j/k choose · enter move · esc cancel",
   "new-folder": "enter create · esc cancel",
+  "git-prompt-workspace": "enter confirm · esc cancel",
+  "git-confirm-remove-workspace": "y remove · n cancel",
+}
+
+const gitHints: Record<
+  "list" | "help" | "git-prompt-workspace" | "git-confirm-remove-workspace",
+  string
+> = {
+  list: "j/k enter · h/l expand · a add · d remove · r refresh · g notes · ? help",
+  help: "esc close",
+  "git-prompt-workspace": "enter confirm · esc cancel",
+  "git-confirm-remove-workspace": "y remove · n cancel",
 }
 
 export function StatusBar({
+  appMode,
   mode,
   saveState,
   saveError,
   lastSavedAt,
   wordCount,
   copyState,
+  gitStatusMessage,
 }: StatusBarProps) {
+  const hint =
+    appMode === "git"
+      ? (gitHints as Record<string, string>)[mode] ?? ""
+      : (notesHints as Record<string, string>)[mode] ?? ""
   const indicator = getIndicator(
+    appMode,
     saveState,
     saveError,
     lastSavedAt,
     wordCount,
     copyState,
+    gitStatusMessage,
   )
 
   return (
@@ -50,7 +72,7 @@ export function StatusBar({
       }}
     >
       <text flexShrink={1} fg={theme.muted} wrapMode="none" truncate>
-        {hints[mode]}
+        {hint}
       </text>
       <text flexShrink={1} fg={indicator.color} wrapMode="none" truncate>
         {indicator.label}
@@ -60,11 +82,13 @@ export function StatusBar({
 }
 
 function getIndicator(
+  appMode: AppMode,
   saveState: SaveState,
   saveError: string | null,
   lastSavedAt: number | null,
   wordCount: number,
   copyState: CopyState,
+  gitStatusMessage: string | null,
 ): { label: string; color: string } {
   if (copyState === "copied") {
     return { label: "✓ copied", color: theme.success }
@@ -72,6 +96,14 @@ function getIndicator(
 
   if (copyState === "failed") {
     return { label: "● copy failed", color: theme.danger }
+  }
+
+  if (appMode === "git") {
+    if (gitStatusMessage) {
+      return { label: gitStatusMessage, color: theme.warning }
+    }
+
+    return { label: "git mode", color: theme.success }
   }
 
   switch (saveState) {

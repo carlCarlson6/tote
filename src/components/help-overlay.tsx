@@ -1,14 +1,16 @@
 import { theme } from "../theme"
+import type { AppMode } from "../types"
 
 type HelpOverlayProps = {
+  appMode: AppMode
   width: number
   height: number
 }
 
-const shortcuts: Array<[string, string]> = [
+const notesShortcuts: Array<[string, string]> = [
   ["j / k", "move through the list"],
   ["← / →", "collapse / expand folder"],
-  ["g / G", "first / last item"],
+  ["home / end", "first / last item"],
   ["enter", "open note / toggle folder"],
   ["n", "new note"],
   ["f", "new folder"],
@@ -18,13 +20,28 @@ const shortcuts: Array<[string, string]> = [
   ["d / x", "delete note or folder"],
   ["b", "toggle sidebar"],
   ["+ / -", "resize sidebar"],
+  ["g", "open git mode"],
   ["tab", "switch list / editor"],
   ["esc", "back / cancel"],
   ["ctrl+s", "save now"],
   ["q", "save and quit"],
 ]
 
-export function HelpOverlay({ width, height }: HelpOverlayProps) {
+const gitShortcuts: Array<[string, string]> = [
+  ["j / k", "move through the tree"],
+  ["h / l", "collapse / expand workspace or project"],
+  ["home / end", "first / last item"],
+  ["enter", "toggle folder / checkout branch"],
+  ["a", "add workspace"],
+  ["d", "remove workspace"],
+  ["r", "refresh workspace or project"],
+  ["g / esc", "back to notes"],
+  ["?", "show this help"],
+  ["q", "quit"],
+]
+
+export function HelpOverlay({ appMode, width, height }: HelpOverlayProps) {
+  const shortcuts = appMode === "git" ? gitShortcuts : notesShortcuts
   const dialogWidth = Math.min(58, Math.max(32, width - 4))
   const dialogHeight = Math.min(shortcuts.length + 2, Math.max(8, height))
 

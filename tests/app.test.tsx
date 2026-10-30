@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,7 +7,30 @@ import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { App } from "../src/app"
 
+async function gitInit(dir: string): Promise<void> {
+  const proc = Bun.spawn(["git", "init"], { cwd: dir })
+  await proc.exited
+  if (proc.exitCode !== 0) {
+    throw new Error(`git init failed in ${dir}`)
+  }
+}
+
+async function gitCommit(dir: string, message: string): Promise<void> {
+  await Bun.spawn(["git", "config", "user.email", "test@example.com"], { cwd: dir }).exited
+  await Bun.spawn(["git", "config", "user.name", "Test"], { cwd: dir }).exited
+  await Bun.spawn(["git", "commit", "--allow-empty", "-m", message], { cwd: dir }).exited
+}
+
+async function gitBranch(dir: string, name: string): Promise<void> {
+  const proc = Bun.spawn(["git", "branch", name], { cwd: dir })
+  await proc.exited
+  if (proc.exitCode !== 0) {
+    throw new Error(`git branch ${name} failed in ${dir}`)
+  }
+}
+
 const tempDirs: string[] = []
+let originalXdgConfigHome: string | undefined
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "tote-app-"))
@@ -15,7 +38,14 @@ async function tempDir(): Promise<string> {
   return dir
 }
 
+beforeEach(async () => {
+  originalXdgConfigHome = process.env.XDG_CONFIG_HOME
+  const configDir = await tempDir()
+  process.env.XDG_CONFIG_HOME = configDir
+})
+
 afterEach(async () => {
+  process.env.XDG_CONFIG_HOME = originalXdgConfigHome
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -516,6 +546,102 @@ describe("tote app", () => {
       })
       const editor = await pump(setup, (frame) => frame.includes("esc back"))
       expect(editor).toContain("Beta")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("switches to git mode with g and back with g", async () => {
+    const dir = await tempDir()
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("No notes yet"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("g")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+
+      const gitFrame = await pump(setup, (frame) => frame.includes("Git"))
+      expect(gitFrame).toContain("No workspaces yet")
+
+      await act(async () => {
+        setup.mockInput.pressKey("g")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+
+      await pump(setup, (frame) => frame.includes("Notes"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("adds a git workspace and shows projects and branches", async () => {
+    const dir = await tempDir()
+    const workspace = join(tmpdir(), `tote-git-workspace-${Date.now()}`)
+    tempDirs.push(workspace)
+    const project = join(workspace, "sample-project")
+    await mkdir(project, { recursive: true })
+    await gitInit(project)
+    await gitCommit(project, "initial")
+    await gitBranch(project, "feature")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("No notes yet"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("g")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("Git"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("a")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("add workspace"))
+
+      await act(async () => {
+        await setup.mockInput.typeText(workspace)
+        await Bun.sleep(200)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(200)
+        await setup.renderOnce()
+      })
+
+      await pump(setup, (frame) => frame.includes("sample-project"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("j")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(50)
+        await setup.renderOnce()
+      })
+
+      const populated = await pump(setup, (frame) =>
+        frame.includes("sample-project") && frame.includes("main") && frame.includes("feature"),
+      )
+      expect(populated).toContain("sample-project")
     } finally {
       await act(async () => {
         setup.renderer.destroy()

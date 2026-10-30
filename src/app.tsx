@@ -2,14 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { ConfirmDialog } from "./components/confirm-dialog"
 import { Editor } from "./components/editor"
+import { GitView } from "./components/git-view"
 import { Header } from "./components/header"
 import { HelpOverlay } from "./components/help-overlay"
 import { MoveDialog, type MoveDestination } from "./components/move-dialog"
 import { NoteList } from "./components/note-list"
+import { PathPromptDialog } from "./components/path-prompt-dialog"
 import { PromptDialog } from "./components/prompt-dialog"
 import { StatusBar } from "./components/status-bar"
+import { gitRowKey, useGit } from "./hooks/use-git"
 import { useNotes } from "./hooks/use-notes"
 import { createAppClipboard, type ClipboardWriter } from "./lib/clipboard"
+import {
+  contractHome,
+  expandHome,
+  listPathCompletions,
+  type PathCompletion,
+} from "./lib/path-completion"
 import { filterNotes, noteTitle, parentFolder } from "./lib/notes"
 import {
   buildTreeRows,
@@ -22,7 +31,7 @@ import {
 import { closeOpencodeSplit, type OpencodeSplit } from "./lib/opencode"
 import { countWords } from "./lib/text"
 import { theme } from "./theme"
-import type { CopyState, Mode, SidebarSelection } from "./types"
+import type { AppMode, CopyState, Mode, SidebarSelection } from "./types"
 
 type AppProps = {
   notesDir: string
@@ -71,6 +80,28 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
     saveAllSync,
   } = useNotes(notesDir)
 
+  const {
+    rows: gitRows,
+    selectedKey: gitSelectedKey,
+    loading: gitLoading,
+    loadError: gitLoadError,
+    statusMessage: gitStatusMessage,
+    expandedKeys: gitExpandedKeys,
+    workspaces: gitWorkspaces,
+    projects: gitProjects,
+    addWorkspace,
+    removeWorkspace,
+    refreshWorkspace,
+    refreshProject,
+    checkoutBranch,
+    toggleExpand: toggleGitExpand,
+    expand: expandGit,
+    selectKey: selectGitKey,
+    moveSelection: moveGitSelection,
+    setStatusMessage: setGitStatusMessage,
+  } = useGit()
+
+  const [appMode, setAppMode] = useState<AppMode>("notes")
   const [mode, setMode] = useState<Mode>("list")
   const [query, setQuery] = useState("")
   const [selection, setSelection] = useState<SidebarSelection | null>(null)
@@ -82,6 +113,11 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
   const folderDraftRef = useRef("")
+  const [pendingWorkspaceRemove, setPendingWorkspaceRemove] = useState<string | null>(null)
+  const [workspaceDraft, setWorkspaceDraft] = useState("")
+  const [workspaceCompletions, setWorkspaceCompletions] = useState<PathCompletion[]>([])
+  const [workspaceCompletionIndex, setWorkspaceCompletionIndex] = useState(0)
+  const completionRequestRef = useRef(0)
   const movingRef = useRef(false)
   const quittingRef = useRef(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -446,6 +482,111 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
     setMode("list")
   }, [])
 
+  const selectedGitRow = useMemo(() => {
+    return gitRows.find((row) => gitRowKey(row) === gitSelectedKey) ?? null
+  }, [gitRows, gitSelectedKey])
+
+  const openGitWorkspacePrompt = useCallback(() => {
+    setWorkspaceDraft("")
+    setWorkspaceCompletions([])
+    setWorkspaceCompletionIndex(0)
+    setMode("git-prompt-workspace")
+  }, [])
+
+  const updateWorkspaceDraft = useCallback((value: string) => {
+    setWorkspaceDraft(value)
+    setWorkspaceCompletionIndex(0)
+
+    const requestId = ++completionRequestRef.current
+    void listPathCompletions(value).then((completions) => {
+      if (requestId === completionRequestRef.current) {
+        setWorkspaceCompletions(completions)
+      }
+    })
+  }, [])
+
+  const applyWorkspaceCompletion = useCallback(() => {
+    const completion = workspaceCompletions[workspaceCompletionIndex]
+    if (!completion) {
+      return
+    }
+
+    updateWorkspaceDraft(contractHome(completion.path))
+  }, [workspaceCompletions, workspaceCompletionIndex, updateWorkspaceDraft])
+
+  const confirmGitWorkspace = useCallback(async () => {
+    const path = workspaceDraft.trim()
+    if (!path) {
+      setMode("list")
+      return
+    }
+
+    const added = await addWorkspace(path)
+    if (added) {
+      setWorkspaceDraft("")
+      setWorkspaceCompletions([])
+      setWorkspaceCompletionIndex(0)
+      setMode("list")
+    }
+  }, [addWorkspace, workspaceDraft])
+
+  const askRemoveGitWorkspace = useCallback(() => {
+    if (selectedGitRow?.kind === "workspace") {
+      setPendingWorkspaceRemove(selectedGitRow.id)
+      setMode("git-confirm-remove-workspace" as Mode)
+    }
+  }, [selectedGitRow])
+
+  const confirmRemoveGitWorkspace = useCallback(async () => {
+    const id = pendingWorkspaceRemove
+    setPendingWorkspaceRemove(null)
+    setMode("list")
+
+    if (!id) {
+      return
+    }
+
+    await removeWorkspace(id)
+  }, [pendingWorkspaceRemove, removeWorkspace])
+
+  const refreshGitSelection = useCallback(async () => {
+    if (!selectedGitRow) {
+      return
+    }
+
+    if (selectedGitRow.kind === "workspace") {
+      await refreshWorkspace(selectedGitRow.id)
+    } else if (selectedGitRow.kind === "project") {
+      await refreshProject(selectedGitRow.path)
+    }
+  }, [selectedGitRow, refreshWorkspace, refreshProject])
+
+  const checkoutGitBranch = useCallback(async () => {
+    if (selectedGitRow?.kind !== "branch") {
+      return
+    }
+
+    await checkoutBranch(selectedGitRow.projectPath, selectedGitRow.name)
+  }, [selectedGitRow, checkoutBranch])
+
+  const toggleGitSelection = useCallback(() => {
+    if (!selectedGitRow) {
+      return
+    }
+
+    if (selectedGitRow.kind === "workspace") {
+      toggleGitExpand(gitRowKey(selectedGitRow))
+    } else if (selectedGitRow.kind === "project") {
+      toggleGitExpand(gitRowKey(selectedGitRow))
+    }
+  }, [selectedGitRow, toggleGitExpand])
+
+  const expandGitSelection = useCallback(() => {
+    if (selectedGitRow?.kind === "workspace" || selectedGitRow?.kind === "project") {
+      expandGit(gitRowKey(selectedGitRow))
+    }
+  }, [selectedGitRow, expandGit])
+
   const confirmMove = useCallback(async () => {
     const source = moveSource
     const destination = moveDestinations[moveIndex]
@@ -628,6 +769,170 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
     if (key.ctrl && key.name === "s") {
       key.preventDefault()
       void saveNow()
+      return
+    }
+
+    if (appMode === "git") {
+      if (mode === "help") {
+        if (
+          key.name === "escape" ||
+          key.name === "?" ||
+          (key.name === "/" && key.shift) ||
+          key.name === "q"
+        ) {
+          key.preventDefault()
+          setMode("list")
+        }
+        return
+      }
+
+      if (mode === "git-prompt-workspace") {
+        if (key.name === "escape") {
+          key.preventDefault()
+          setWorkspaceDraft("")
+          setWorkspaceCompletions([])
+          setWorkspaceCompletionIndex(0)
+          setMode("list")
+          return
+        }
+
+        if (key.name === "return") {
+          key.preventDefault()
+          if (!key.repeated) {
+            void confirmGitWorkspace()
+          }
+          return
+        }
+
+        if (key.name === "tab") {
+          key.preventDefault()
+          applyWorkspaceCompletion()
+          return
+        }
+
+        if (key.name === "up") {
+          key.preventDefault()
+          setWorkspaceCompletionIndex((current) =>
+            workspaceCompletions.length === 0 ? 0 : (current - 1 + workspaceCompletions.length) % workspaceCompletions.length,
+          )
+          return
+        }
+
+        if (key.name === "down") {
+          key.preventDefault()
+          setWorkspaceCompletionIndex((current) =>
+            workspaceCompletions.length === 0 ? 0 : (current + 1) % workspaceCompletions.length,
+          )
+        }
+        return
+      }
+
+      if (mode === "git-confirm-remove-workspace") {
+        if (key.name === "y") {
+          key.preventDefault()
+          if (!key.repeated) {
+            void confirmRemoveGitWorkspace()
+          }
+          return
+        }
+
+        if (key.name === "n" || key.name === "escape") {
+          key.preventDefault()
+          setPendingWorkspaceRemove(null)
+          setMode("list")
+        }
+        return
+      }
+
+      if (key.repeated) {
+        if (key.name === "j" || key.name === "down") {
+          key.preventDefault()
+          moveGitSelection(1)
+        } else if (key.name === "k" || key.name === "up") {
+          key.preventDefault()
+          moveGitSelection(-1)
+        }
+        return
+      }
+
+      if (key.ctrl || key.meta || key.super) {
+        return
+      }
+
+      switch (key.name) {
+        case "q":
+          key.preventDefault()
+          void quit()
+          break
+        case "g":
+        case "escape":
+          key.preventDefault()
+          setGitStatusMessage(null)
+          setAppMode("notes")
+          setMode("list")
+          break
+        case "j":
+        case "down":
+          key.preventDefault()
+          moveGitSelection(1)
+          break
+        case "k":
+        case "up":
+          key.preventDefault()
+          moveGitSelection(-1)
+          break
+        case "left":
+        case "h":
+          key.preventDefault()
+          if (selectedGitRow?.kind === "workspace" || selectedGitRow?.kind === "project") {
+            toggleGitExpand(gitRowKey(selectedGitRow))
+          }
+          break
+        case "right":
+        case "l":
+          key.preventDefault()
+          expandGitSelection()
+          break
+        case "home":
+          key.preventDefault()
+          if (gitRows.length > 0) {
+            selectGitKey(gitRowKey(gitRows[0]!))
+          }
+          break
+        case "end":
+          key.preventDefault()
+          if (gitRows.length > 0) {
+            selectGitKey(gitRowKey(gitRows[gitRows.length - 1]!))
+          }
+          break
+        case "a":
+          key.preventDefault()
+          openGitWorkspacePrompt()
+          break
+        case "d":
+          key.preventDefault()
+          askRemoveGitWorkspace()
+          break
+        case "r":
+          key.preventDefault()
+          void refreshGitSelection()
+          break
+        case "?":
+          key.preventDefault()
+          setMode("help")
+          break
+        case "return":
+        case "e":
+          key.preventDefault()
+          if (selectedGitRow?.kind === "branch") {
+            void checkoutGitBranch()
+          } else {
+            toggleGitSelection()
+          }
+          break
+        default:
+          break
+      }
       return
     }
 
@@ -862,8 +1167,19 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
         break
       case "g":
         key.preventDefault()
+        setAppMode("git")
+        setMode("list")
+        break
+      case "home":
+        key.preventDefault()
         if (rows.length > 0) {
-          selectRow(rows[key.shift ? rows.length - 1 : 0]!)
+          selectRow(rows[0]!)
+        }
+        break
+      case "end":
+        key.preventDefault()
+        if (rows.length > 0) {
+          selectRow(rows[rows.length - 1]!)
         }
         break
       case "return":
@@ -889,15 +1205,30 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
     )
   }
 
-  if (loading) {
+  if (appMode === "notes" && loading) {
     return <MessageScreen title="Loading notes…" detail={notesDir} />
   }
 
-  if (loadError) {
+  if (appMode === "notes" && loadError) {
     return (
       <MessageScreen
         title="Could not open your notes"
         detail={loadError}
+        hint={notesDir}
+        danger
+      />
+    )
+  }
+
+  if (appMode === "git" && gitLoading) {
+    return <MessageScreen title="Loading git workspaces…" detail={notesDir} />
+  }
+
+  if (appMode === "git" && gitLoadError) {
+    return (
+      <MessageScreen
+        title="Could not load git workspaces"
+        detail={gitLoadError}
         hint={notesDir}
         danger
       />
@@ -916,52 +1247,68 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
       <Header noteCount={notes.length} folderCount={folders.length} />
 
       <box style={{ flexGrow: 1, flexDirection: "row", gap: 0, minHeight: 0 }}>
-        <NoteList
-          rows={rows}
-          totalCount={notes.length}
-          selectedKey={selectedKey}
-          focused={mode === "list" || mode === "search"}
-          searching={mode === "search"}
-          query={query}
-          onQueryChange={setQuery}
-          width={sidebarWidth}
-          visible={sidebarOpen}
-        />
-        {sidebarOpen ? (
-          <box
-            style={{
-              width: 1,
-              height: "100%",
-              backgroundColor: theme.border,
-            }}
-            onMouseDown={handleResizerMouseDown}
-            onMouseDrag={handleResizerDrag}
-            onMouseDragEnd={handleResizerDragEnd}
+        {appMode === "notes" ? (
+          <>
+            <NoteList
+              rows={rows}
+              totalCount={notes.length}
+              selectedKey={selectedKey}
+              focused={mode === "list" || mode === "search"}
+              searching={mode === "search"}
+              query={query}
+              onQueryChange={setQuery}
+              width={sidebarWidth}
+              visible={sidebarOpen}
+            />
+            {sidebarOpen ? (
+              <box
+                style={{
+                  width: 1,
+                  height: "100%",
+                  backgroundColor: theme.border,
+                }}
+                onMouseDown={handleResizerMouseDown}
+                onMouseDrag={handleResizerDrag}
+                onMouseDragEnd={handleResizerDragEnd}
+              />
+            ) : null}
+            <Editor
+              note={editorNote}
+              folder={selectedFolder}
+              folderNoteCount={
+                selectedFolder ? countNotesInFolder(notes, selectedFolder.path) : 0
+              }
+              focused={mode === "editor"}
+              hasNotes={notes.length > 0}
+              onChange={handleEditorChange}
+              getCopyTextRef={getEditorCopyTextRef}
+            />
+          </>
+        ) : (
+          <GitView
+            rows={gitRows}
+            selectedKey={gitSelectedKey}
+            statusMessage={gitStatusMessage}
+            workspaceCount={gitWorkspaces.length}
+            projectCount={gitProjects.length}
           />
-        ) : null}
-        <Editor
-          note={editorNote}
-          folder={selectedFolder}
-          folderNoteCount={
-            selectedFolder ? countNotesInFolder(notes, selectedFolder.path) : 0
-          }
-          focused={mode === "editor"}
-          hasNotes={notes.length > 0}
-          onChange={handleEditorChange}
-          getCopyTextRef={getEditorCopyTextRef}
-        />
+        )}
       </box>
 
       <StatusBar
+        appMode={appMode}
         mode={mode}
         saveState={saveState}
         saveError={saveError}
         lastSavedAt={lastSavedAt}
         wordCount={wordCount}
         copyState={copyState}
+        gitStatusMessage={gitStatusMessage}
       />
 
-      {mode === "help" ? <HelpOverlay width={width} height={height} /> : null}
+      {mode === "help" ? (
+        <HelpOverlay appMode={appMode} width={width} height={height} />
+      ) : null}
 
       {mode === "confirm-delete" && pendingDelete ? (
         <ConfirmDialog
@@ -1004,6 +1351,31 @@ export function App({ notesDir, copyText, opencodeSplit }: AppProps) {
           onInput={(value) => {
             folderDraftRef.current = value
           }}
+        />
+      ) : null}
+
+      {mode === "git-prompt-workspace" ? (
+        <PathPromptDialog
+          title="add workspace"
+          message="Path to a directory containing git repositories. Starts from ~."
+          placeholder="~/path/to/workspace"
+          value={workspaceDraft}
+          expandedValue={workspaceDraft ? expandHome(workspaceDraft) : "~"}
+          completions={workspaceCompletions}
+          selectedIndex={workspaceCompletionIndex}
+          width={width}
+          height={height}
+          onInput={updateWorkspaceDraft}
+        />
+      ) : null}
+
+      {mode === "git-confirm-remove-workspace" && pendingWorkspaceRemove ? (
+        <ConfirmDialog
+          heading="remove workspace"
+          message="Remove this workspace from tote?"
+          detail="Projects will not be deleted from disk."
+          width={width}
+          height={height}
         />
       ) : null}
     </box>
