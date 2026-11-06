@@ -1,33 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { act } from "react"
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { App } from "../src/app"
-
-async function gitInit(dir: string): Promise<void> {
-  const proc = Bun.spawn(["git", "init"], { cwd: dir })
-  await proc.exited
-  if (proc.exitCode !== 0) {
-    throw new Error(`git init failed in ${dir}`)
-  }
-}
-
-async function gitCommit(dir: string, message: string): Promise<void> {
-  await Bun.spawn(["git", "config", "user.email", "test@example.com"], { cwd: dir }).exited
-  await Bun.spawn(["git", "config", "user.name", "Test"], { cwd: dir }).exited
-  await Bun.spawn(["git", "commit", "--allow-empty", "-m", message], { cwd: dir }).exited
-}
-
-async function gitBranch(dir: string, name: string): Promise<void> {
-  const proc = Bun.spawn(["git", "branch", name], { cwd: dir })
-  await proc.exited
-  if (proc.exitCode !== 0) {
-    throw new Error(`git branch ${name} failed in ${dir}`)
-  }
-}
 
 const tempDirs: string[] = []
 let originalConfigDir: string | undefined
@@ -516,99 +502,20 @@ describe("tote app", () => {
     }
   })
 
-  test("starts a new OpenCode session with o", async () => {
+  test("formats selected JSON with cmd+j", async () => {
     const dir = await tempDir()
-    await writeFile(join(dir, "prompt.md"), "# Prompt me\n\nDo the thing.")
-    const scripts: string[] = []
+    const file = join(dir, "data.md")
+    const compact = '{"name":"tote","tags":["json","format"],"nested":{"ok":true}}'
+    await writeFile(file, compact)
 
-    const setup = await testRender(
-      <App
-        notesDir={dir}
-        opencodeSplit={{ terminalId: "terminal-id-123" }}
-        opencodeRunner={(script) => {
-          scripts.push(script)
-          return ""
-        }}
-      />,
-      { width: 100, height: 30 },
-    )
+    const setup = await testRender(<App notesDir={dir} />, {
+      width: 100,
+      height: 30,
+      kittyKeyboard: true,
+    })
 
     try {
-      await pump(setup, (frame) => frame.includes("Prompt me"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("o")
-        await eventually(() => scripts.length === 1)
-      })
-
-      expect(scripts[0]).toContain('terminal id "terminal-id-123"')
-      expect(scripts[0]).toContain('send key "x" modifiers "control"')
-      expect(scripts[0]).toContain('send key "n"')
-      expect(scripts[0]).toContain("Prompt me")
-      expect(scripts[0]).toContain("Do the thing.")
-      await pump(setup, (frame) => frame.includes("sent to OpenCode"))
-    } finally {
-      await act(async () => {
-        setup.renderer.destroy()
-      })
-    }
-  })
-
-  test("sends to the current OpenCode session with cmd+o", async () => {
-    const dir = await tempDir()
-    await writeFile(join(dir, "prompt.md"), "# Current session\n\nKeep going.")
-    const scripts: string[] = []
-
-    const setup = await testRender(
-      <App
-        notesDir={dir}
-        opencodeSplit={{ terminalId: "terminal-id-123" }}
-        opencodeRunner={(script) => {
-          scripts.push(script)
-          return ""
-        }}
-      />,
-      { width: 100, height: 30, kittyKeyboard: true },
-    )
-
-    try {
-      await pump(setup, (frame) => frame.includes("Current session"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("o", { super: true })
-        await eventually(() => scripts.length === 1)
-      })
-
-      expect(scripts[0]).toContain('terminal id "terminal-id-123"')
-      expect(scripts[0]).not.toContain('modifiers "control"')
-      expect(scripts[0]).toContain("Keep going.")
-      await pump(setup, (frame) => frame.includes("sent to OpenCode"))
-    } finally {
-      await act(async () => {
-        setup.renderer.destroy()
-      })
-    }
-  })
-
-  test("sends the open note to the current session with cmd+o in the editor", async () => {
-    const dir = await tempDir()
-    await writeFile(join(dir, "prompt.md"), "# Editor prompt\n\nBody from editor.")
-    const scripts: string[] = []
-
-    const setup = await testRender(
-      <App
-        notesDir={dir}
-        opencodeSplit={{ terminalId: "terminal-id-123" }}
-        opencodeRunner={(script) => {
-          scripts.push(script)
-          return ""
-        }}
-      />,
-      { width: 100, height: 30, kittyKeyboard: true },
-    )
-
-    try {
-      await pump(setup, (frame) => frame.includes("Editor prompt"))
+      await pump(setup, (frame) => frame.includes("tote"))
 
       await act(async () => {
         setup.mockInput.pressKey("RETURN")
@@ -618,41 +525,182 @@ describe("tote app", () => {
       await pump(setup, (frame) => frame.includes("esc back"))
 
       await act(async () => {
-        setup.mockInput.pressKey("o", { super: true })
-        await eventually(() => scripts.length === 1)
-      })
-
-      expect(scripts[0]).not.toContain('modifiers "control"')
-      expect(scripts[0]).toContain("Body from editor.")
-    } finally {
-      await act(async () => {
-        setup.renderer.destroy()
-      })
-    }
-  })
-
-  test("reports when OpenCode is unavailable", async () => {
-    const dir = await tempDir()
-    await writeFile(join(dir, "prompt.md"), "# No split")
-
-    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
-
-    try {
-      await pump(setup, (frame) => frame.includes("No split"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("o")
+        setup.mockInput.pressKey("a", { super: true })
         await Bun.sleep(20)
         await setup.renderOnce()
       })
 
-      await pump(setup, (frame) => frame.includes("no OpenCode split"))
+      await act(async () => {
+        setup.mockInput.pressKey("j", { super: true })
+        await setup.renderOnce()
+      })
+
+      await pump(setup, (frame) => frame.includes("formatted JSON"))
+
+      await act(async () => {
+        await eventually(async () => {
+          const saved = await readFile(file, "utf8")
+          return saved.includes('"name": "tote"')
+        })
+      })
+
+      expect(await readFile(file, "utf8")).toBe(JSON.stringify(JSON.parse(compact), null, 2))
     } finally {
       await act(async () => {
         setup.renderer.destroy()
       })
     }
   })
+
+  test("leaves the note unchanged when the selection is not JSON", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "plain.md")
+    const content = "# Not JSON\n\nplain body"
+    await writeFile(file, content)
+
+    const setup = await testRender(<App notesDir={dir} />, {
+      width: 100,
+      height: 30,
+      kittyKeyboard: true,
+    })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Not JSON"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("a", { super: true })
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("j", { super: true })
+        await setup.renderOnce()
+      })
+
+      await pump(setup, (frame) => frame.includes("not valid JSON"))
+
+      await act(async () => {
+        await Bun.sleep(600)
+        await setup.renderOnce()
+      })
+
+      expect(await readFile(file, "utf8")).toBe(content)
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("sets a note status with s and shows it in the sidebar", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "note.md"), "# Status me")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Status me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("s")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(
+        setup,
+        (frame) =>
+          frame.includes("note status") &&
+          frame.includes("○ todo") &&
+          frame.includes("✕ closed"),
+      )
+
+      await act(async () => {
+        setup.mockInput.pressKey("j")
+        setup.mockInput.pressKey("j")
+        setup.mockInput.pressKey("j")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("▸ ✓ done"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(20)
+      })
+
+      const frame = await pump(
+        setup,
+        (text) => text.includes("✓ done") && !text.includes("note status"),
+      )
+      expect(frame).toContain("✓ done")
+
+      const saved = JSON.parse(
+        await readFile(join(process.env.TOTE_CONFIG_DIR!, "statuses.json"), "utf8"),
+      )
+      expect(saved).toEqual({ "note.md": "done" })
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("keeps a note status when the note moves", async () => {
+    const dir = await tempDir()
+    await mkdir(join(dir, "work"), { recursive: true })
+    await writeFile(join(dir, "note.md"), "# Move with status")
+    await writeFile(
+      join(process.env.TOTE_CONFIG_DIR!, "statuses.json"),
+      JSON.stringify({ "note.md": "done" }),
+    )
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("✓ done"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("m")
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("move note"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await eventually(async () => {
+          try {
+            return (await readdir(join(dir, "work"))).includes("note.md")
+          } catch {
+            return false
+          }
+        })
+      })
+
+      await pump(
+        setup,
+        (frame) => frame.includes("Move with status") && frame.includes("✓ done"),
+      )
+
+      const saved = JSON.parse(
+        await readFile(join(process.env.TOTE_CONFIG_DIR!, "statuses.json"), "utf8"),
+      )
+      expect(saved).toEqual({ "work/note.md": "done" })
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
 
   test("filters notes with / and opens a result", async () => {
     const dir = await tempDir()
@@ -691,101 +739,6 @@ describe("tote app", () => {
     }
   })
 
-  test("switches to git mode with g and back with g", async () => {
-    const dir = await tempDir()
-    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
-
-    try {
-      await pump(setup, (frame) => frame.includes("No notes yet"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("g")
-        await Bun.sleep(30)
-        await setup.renderOnce()
-      })
-
-      const gitFrame = await pump(setup, (frame) => frame.includes("Git"))
-      expect(gitFrame).toContain("No workspaces yet")
-
-      await act(async () => {
-        setup.mockInput.pressKey("g")
-        await Bun.sleep(30)
-        await setup.renderOnce()
-      })
-
-      await pump(setup, (frame) => frame.includes("Notes"))
-    } finally {
-      await act(async () => {
-        setup.renderer.destroy()
-      })
-    }
-  })
-
-  test("adds a git workspace and shows projects and branches", async () => {
-    const dir = await tempDir()
-    const workspace = join(tmpdir(), `tote-git-workspace-${Date.now()}`)
-    tempDirs.push(workspace)
-    const project = join(workspace, "sample-project")
-    await mkdir(project, { recursive: true })
-    await gitInit(project)
-    await gitCommit(project, "initial")
-    await gitBranch(project, "feature")
-
-    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
-
-    try {
-      await pump(setup, (frame) => frame.includes("No notes yet"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("g")
-        await Bun.sleep(30)
-        await setup.renderOnce()
-      })
-      await pump(setup, (frame) => frame.includes("Git"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("a")
-        await Bun.sleep(30)
-        await setup.renderOnce()
-      })
-      await pump(setup, (frame) => frame.includes("add workspace"))
-
-      await act(async () => {
-        await setup.mockInput.typeText(workspace)
-        await Bun.sleep(200)
-        await setup.renderOnce()
-      })
-
-      await act(async () => {
-        setup.mockInput.pressKey("RETURN")
-        await Bun.sleep(200)
-        await setup.renderOnce()
-      })
-
-      await pump(setup, (frame) => frame.includes("sample-project"))
-
-      await act(async () => {
-        setup.mockInput.pressKey("j")
-        await Bun.sleep(20)
-        await setup.renderOnce()
-      })
-
-      await act(async () => {
-        setup.mockInput.pressKey("RETURN")
-        await Bun.sleep(50)
-        await setup.renderOnce()
-      })
-
-      const populated = await pump(setup, (frame) =>
-        frame.includes("sample-project") && frame.includes("main") && frame.includes("feature"),
-      )
-      expect(populated).toContain("sample-project")
-    } finally {
-      await act(async () => {
-        setup.renderer.destroy()
-      })
-    }
-  })
 
   test("toggles the sidebar with b", async () => {
     const dir = await tempDir()

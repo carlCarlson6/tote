@@ -1,26 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { ConfirmDialog } from "./components/confirm-dialog"
-import { Editor, type EditorFindHandle } from "./components/editor"
+import { Editor, type EditorHandle } from "./components/editor"
 import type { FindResult } from "./components/find-bar"
-import { GitView } from "./components/git-view"
 import { Header } from "./components/header"
 import { HelpOverlay } from "./components/help-overlay"
 import { MoveDialog, type MoveDestination } from "./components/move-dialog"
 import { NoteList } from "./components/note-list"
-import { PathPromptDialog } from "./components/path-prompt-dialog"
 import { PromptDialog } from "./components/prompt-dialog"
 import { StatusBar } from "./components/status-bar"
-import { gitRowKey, useGit } from "./hooks/use-git"
+import { StatusDialog } from "./components/status-dialog"
 import { useNotes } from "./hooks/use-notes"
 import { createAppClipboard, type ClipboardWriter } from "./lib/clipboard"
-import {
-  contractHome,
-  expandHome,
-  listPathCompletions,
-  type PathCompletion,
-} from "./lib/path-completion"
-import { filterNotes, noteTitle, parentFolder, type Note } from "./lib/notes"
+import { filterNotes, noteTitle, parentFolder } from "./lib/notes"
 import {
   buildTreeRows,
   countNotesInFolder,
@@ -29,19 +21,13 @@ import {
   rowKey,
   type TreeRow,
 } from "./lib/tree"
-import {
-  closeOpencodeSplit,
-  sendOpencodePrompt,
-  type AppleScriptRunner,
-  type OpencodeSplit,
-} from "./lib/opencode"
+import { STATUS_CHOICES } from "./lib/statuses"
 import { countWords } from "./lib/text"
 import { theme } from "./theme"
 import type {
-  AppMode,
   CopyState,
+  JsonFormatState,
   Mode,
-  OpencodeState,
   SidebarSelection,
 } from "./types"
 
@@ -49,10 +35,6 @@ type AppProps = {
   notesDir: string
   /** Injection point for tests; defaults to the system clipboard. */
   copyText?: ClipboardWriter
-  /** Optional Ghostty split running OpenCode; closed on quit. */
-  opencodeSplit?: OpencodeSplit | null
-  /** Injection point for tests; defaults to AppleScript. */
-  opencodeRunner?: AppleScriptRunner
 }
 
 type MoveSource =
@@ -69,7 +51,7 @@ const SIDEBAR_DEFAULT_WIDTH = 34
 const SIDEBAR_RESIZE_STEP = 4
 const EMPTY_FIND_RESULT: FindResult = { index: -1, total: 0 }
 
-export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppProps) {
+export function App({ notesDir, copyText }: AppProps) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   const clipboard = useMemo(() => createAppClipboard(renderer), [renderer])
@@ -77,6 +59,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   const {
     notes,
     folders,
+    statuses,
     selectedId,
     loading,
     loadError,
@@ -86,6 +69,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     selectNote,
     create,
     update,
+    setStatus,
     remove,
     createFolder,
     removeFolder,
@@ -95,28 +79,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     saveAllSync,
   } = useNotes(notesDir)
 
-  const {
-    rows: gitRows,
-    selectedKey: gitSelectedKey,
-    loading: gitLoading,
-    loadError: gitLoadError,
-    statusMessage: gitStatusMessage,
-    expandedKeys: gitExpandedKeys,
-    workspaces: gitWorkspaces,
-    projects: gitProjects,
-    addWorkspace,
-    removeWorkspace,
-    refreshWorkspace,
-    refreshProject,
-    checkoutBranch,
-    toggleExpand: toggleGitExpand,
-    expand: expandGit,
-    selectKey: selectGitKey,
-    moveSelection: moveGitSelection,
-    setStatusMessage: setGitStatusMessage,
-  } = useGit()
-
-  const [appMode, setAppMode] = useState<AppMode>("notes")
   const [mode, setMode] = useState<Mode>("list")
   const [query, setQuery] = useState("")
   const [findQuery, setFindQuery] = useState("")
@@ -130,22 +92,18 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   const [pendingDelete, setPendingDelete] = useState<SidebarSelection | null>(null)
   const [moveSource, setMoveSource] = useState<MoveSource | null>(null)
   const [moveIndex, setMoveIndex] = useState(0)
+  const [statusIndex, setStatusIndex] = useState(0)
   const [copyState, setCopyState] = useState<CopyState>("idle")
-  const [opencodeState, setOpencodeState] = useState<OpencodeState>("idle")
+  const [jsonFormatState, setJsonFormatState] = useState<JsonFormatState>("idle")
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
   const folderDraftRef = useRef("")
-  const [pendingWorkspaceRemove, setPendingWorkspaceRemove] = useState<string | null>(null)
-  const [workspaceDraft, setWorkspaceDraft] = useState("")
-  const [workspaceCompletions, setWorkspaceCompletions] = useState<PathCompletion[]>([])
-  const [workspaceCompletionIndex, setWorkspaceCompletionIndex] = useState(0)
-  const completionRequestRef = useRef(0)
   const movingRef = useRef(false)
   const quittingRef = useRef(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const opencodeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const jsonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const getEditorCopyTextRef = useRef<(() => string) | null>(null)
-  const editorFindRef = useRef<EditorFindHandle | null>(null)
+  const editorHandleRef = useRef<EditorHandle | null>(null)
   const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null)
 
   const visibleNotes = useMemo(() => filterNotes(notes, query), [notes, query])
@@ -191,8 +149,8 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current)
       }
-      if (opencodeTimerRef.current) {
-        clearTimeout(opencodeTimerRef.current)
+      if (jsonTimerRef.current) {
+        clearTimeout(jsonTimerRef.current)
       }
       void clipboard.dispose()
     }
@@ -202,21 +160,21 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current)
     }
-    if (opencodeTimerRef.current) {
-      clearTimeout(opencodeTimerRef.current)
-      opencodeTimerRef.current = null
+    if (jsonTimerRef.current) {
+      clearTimeout(jsonTimerRef.current)
+      jsonTimerRef.current = null
     }
 
-    setOpencodeState("idle")
+    setJsonFormatState("idle")
     setCopyState(state)
     copyTimerRef.current = setTimeout(() => {
       setCopyState("idle")
     }, 1_800)
   }, [])
 
-  const flashOpencodeState = useCallback((state: OpencodeState) => {
-    if (opencodeTimerRef.current) {
-      clearTimeout(opencodeTimerRef.current)
+  const flashJsonFormatState = useCallback((state: JsonFormatState) => {
+    if (jsonTimerRef.current) {
+      clearTimeout(jsonTimerRef.current)
     }
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current)
@@ -224,9 +182,9 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     }
 
     setCopyState("idle")
-    setOpencodeState(state)
-    opencodeTimerRef.current = setTimeout(() => {
-      setOpencodeState("idle")
+    setJsonFormatState(state)
+    jsonTimerRef.current = setTimeout(() => {
+      setJsonFormatState("idle")
     }, 1_800)
   }, [])
 
@@ -260,31 +218,14 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     }
   }, [selection, notes, copyTextToClipboard])
 
-  const sendNoteToOpencode = useCallback(
-    async (note: Note | null, newSession: boolean) => {
-      if (!note) {
-        return
-      }
+  const formatSelectedJson = useCallback(() => {
+    const result = editorHandleRef.current?.formatJsonSelection()
+    if (!result) {
+      return
+    }
 
-      if (!note.content.trim()) {
-        flashOpencodeState("empty")
-        return
-      }
-
-      if (!opencodeSplit) {
-        flashOpencodeState("unavailable")
-        return
-      }
-
-      flashOpencodeState("sending")
-      const sent = await sendOpencodePrompt(opencodeSplit, note.content, {
-        target: newSession ? "new" : "current",
-        runner: opencodeRunner,
-      })
-      flashOpencodeState(sent ? "sent" : "failed")
-    },
-    [opencodeSplit, opencodeRunner, flashOpencodeState],
-  )
+    flashJsonFormatState(result)
+  }, [flashJsonFormatState])
 
   const selectRow = useCallback(
     (row: TreeRow) => {
@@ -420,7 +361,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       return
     }
 
-    editorFindRef.current?.begin()
+    editorHandleRef.current?.begin()
     setFindFocus("query")
     setMode("find")
   }, [editorNote])
@@ -430,20 +371,20 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       return
     }
 
-    editorFindRef.current?.begin()
+    editorHandleRef.current?.begin()
     setFindReplaceOpen(true)
     setFindFocus("query")
     setMode("find")
   }, [editorNote])
 
   const closeFind = useCallback(() => {
-    editorFindRef.current?.close()
+    editorHandleRef.current?.close()
     setMode("editor")
   }, [])
 
   const stepFind = useCallback(
     (direction: 1 | -1) => {
-      const handle = editorFindRef.current
+      const handle = editorHandleRef.current
       if (!handle) {
         return
       }
@@ -458,7 +399,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   )
 
   const replaceFindMatch = useCallback(() => {
-    const handle = editorFindRef.current
+    const handle = editorHandleRef.current
     if (!handle) {
       return
     }
@@ -467,7 +408,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   }, [findQuery, findReplacement, findCaseSensitive])
 
   const replaceAllFindMatches = useCallback(() => {
-    const handle = editorFindRef.current
+    const handle = editorHandleRef.current
     if (!handle) {
       return
     }
@@ -490,7 +431,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     }
 
     setFindResult(
-      editorFindRef.current?.search(findQuery, findCaseSensitive) ?? EMPTY_FIND_RESULT,
+      editorHandleRef.current?.search(findQuery, findCaseSensitive) ?? EMPTY_FIND_RESULT,
     )
   }, [mode, findQuery, findCaseSensitive, editorNote?.id])
 
@@ -599,6 +540,30 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     setMode("move")
   }, [selection, notes])
 
+  const startStatus = useCallback(() => {
+    if (selection?.kind !== "note") {
+      return
+    }
+
+    const current = statuses[selection.id] ?? null
+    setStatusIndex(Math.max(0, STATUS_CHOICES.indexOf(current)))
+    setMode("status")
+  }, [selection, statuses])
+
+  const closeStatus = useCallback(() => {
+    setMode("list")
+  }, [])
+
+  const confirmStatus = useCallback(() => {
+    if (selection?.kind !== "note") {
+      setMode("list")
+      return
+    }
+
+    setStatus(selection.id, STATUS_CHOICES[statusIndex] ?? null)
+    setMode("list")
+  }, [selection, statusIndex, setStatus])
+
   const moveDestinations = useMemo<MoveDestination[]>(() => {
     if (!moveSource) {
       return []
@@ -634,111 +599,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     setMoveSource(null)
     setMode("list")
   }, [])
-
-  const selectedGitRow = useMemo(() => {
-    return gitRows.find((row) => gitRowKey(row) === gitSelectedKey) ?? null
-  }, [gitRows, gitSelectedKey])
-
-  const openGitWorkspacePrompt = useCallback(() => {
-    setWorkspaceDraft("")
-    setWorkspaceCompletions([])
-    setWorkspaceCompletionIndex(0)
-    setMode("git-prompt-workspace")
-  }, [])
-
-  const updateWorkspaceDraft = useCallback((value: string) => {
-    setWorkspaceDraft(value)
-    setWorkspaceCompletionIndex(0)
-
-    const requestId = ++completionRequestRef.current
-    void listPathCompletions(value).then((completions) => {
-      if (requestId === completionRequestRef.current) {
-        setWorkspaceCompletions(completions)
-      }
-    })
-  }, [])
-
-  const applyWorkspaceCompletion = useCallback(() => {
-    const completion = workspaceCompletions[workspaceCompletionIndex]
-    if (!completion) {
-      return
-    }
-
-    updateWorkspaceDraft(contractHome(completion.path))
-  }, [workspaceCompletions, workspaceCompletionIndex, updateWorkspaceDraft])
-
-  const confirmGitWorkspace = useCallback(async () => {
-    const path = workspaceDraft.trim()
-    if (!path) {
-      setMode("list")
-      return
-    }
-
-    const added = await addWorkspace(path)
-    if (added) {
-      setWorkspaceDraft("")
-      setWorkspaceCompletions([])
-      setWorkspaceCompletionIndex(0)
-      setMode("list")
-    }
-  }, [addWorkspace, workspaceDraft])
-
-  const askRemoveGitWorkspace = useCallback(() => {
-    if (selectedGitRow?.kind === "workspace") {
-      setPendingWorkspaceRemove(selectedGitRow.id)
-      setMode("git-confirm-remove-workspace" as Mode)
-    }
-  }, [selectedGitRow])
-
-  const confirmRemoveGitWorkspace = useCallback(async () => {
-    const id = pendingWorkspaceRemove
-    setPendingWorkspaceRemove(null)
-    setMode("list")
-
-    if (!id) {
-      return
-    }
-
-    await removeWorkspace(id)
-  }, [pendingWorkspaceRemove, removeWorkspace])
-
-  const refreshGitSelection = useCallback(async () => {
-    if (!selectedGitRow) {
-      return
-    }
-
-    if (selectedGitRow.kind === "workspace") {
-      await refreshWorkspace(selectedGitRow.id)
-    } else if (selectedGitRow.kind === "project") {
-      await refreshProject(selectedGitRow.path)
-    }
-  }, [selectedGitRow, refreshWorkspace, refreshProject])
-
-  const checkoutGitBranch = useCallback(async () => {
-    if (selectedGitRow?.kind !== "branch") {
-      return
-    }
-
-    await checkoutBranch(selectedGitRow.projectPath, selectedGitRow.name)
-  }, [selectedGitRow, checkoutBranch])
-
-  const toggleGitSelection = useCallback(() => {
-    if (!selectedGitRow) {
-      return
-    }
-
-    if (selectedGitRow.kind === "workspace") {
-      toggleGitExpand(gitRowKey(selectedGitRow))
-    } else if (selectedGitRow.kind === "project") {
-      toggleGitExpand(gitRowKey(selectedGitRow))
-    }
-  }, [selectedGitRow, toggleGitExpand])
-
-  const expandGitSelection = useCallback(() => {
-    if (selectedGitRow?.kind === "workspace" || selectedGitRow?.kind === "project") {
-      expandGit(gitRowKey(selectedGitRow))
-    }
-  }, [selectedGitRow, expandGit])
 
   const confirmMove = useCallback(async () => {
     const source = moveSource
@@ -817,9 +677,8 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       return
     }
 
-    closeOpencodeSplit(opencodeSplit)
     renderer.destroy()
-  }, [renderer, saveNow, opencodeSplit])
+  }, [renderer, saveNow])
 
   const handleEditorChange = useCallback(
     (id: string, content: string) => {
@@ -886,7 +745,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
   useEffect(() => {
     const handleSignal = () => {
       saveAllSync()
-      closeOpencodeSplit(opencodeSplit)
       renderer.destroy()
       process.exit(0)
     }
@@ -898,7 +756,7 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       process.off("SIGINT", handleSignal)
       process.off("SIGTERM", handleSignal)
     }
-  }, [renderer, saveAllSync, opencodeSplit])
+  }, [renderer, saveAllSync])
 
   useKeyboard((key) => {
     const commandKey = key.super === true || key.ctrl === true
@@ -988,6 +846,19 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       return
     }
 
+    const jsonChord =
+      key.name === "j" &&
+      (key.super === true || (key.ctrl && key.shift)) &&
+      !optionKey
+
+    if (mode === "editor" && jsonChord) {
+      key.preventDefault()
+      if (!key.repeated) {
+        formatSelectedJson()
+      }
+      return
+    }
+
     const copyChord =
       key.name === "c" &&
       (key.super === true || (key.ctrl && key.shift)) &&
@@ -1005,184 +876,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       return
     }
 
-    const opencodeChord =
-      key.name === "o" && (key.super === true || (key.ctrl && key.shift))
-
-    if (opencodeChord) {
-      if (
-        appMode === "notes" &&
-        (mode === "list" || mode === "search" || mode === "editor")
-      ) {
-        key.preventDefault()
-        void sendNoteToOpencode(editorNote, false)
-      }
-      return
-    }
-
-
-    if (appMode === "git") {
-      if (mode === "help") {
-        if (
-          key.name === "escape" ||
-          key.name === "?" ||
-          (key.name === "/" && key.shift) ||
-          key.name === "q"
-        ) {
-          key.preventDefault()
-          setMode("list")
-        }
-        return
-      }
-
-      if (mode === "git-prompt-workspace") {
-        if (key.name === "escape") {
-          key.preventDefault()
-          setWorkspaceDraft("")
-          setWorkspaceCompletions([])
-          setWorkspaceCompletionIndex(0)
-          setMode("list")
-          return
-        }
-
-        if (key.name === "return") {
-          key.preventDefault()
-          if (!key.repeated) {
-            void confirmGitWorkspace()
-          }
-          return
-        }
-
-        if (key.name === "tab") {
-          key.preventDefault()
-          applyWorkspaceCompletion()
-          return
-        }
-
-        if (key.name === "up") {
-          key.preventDefault()
-          setWorkspaceCompletionIndex((current) =>
-            workspaceCompletions.length === 0 ? 0 : (current - 1 + workspaceCompletions.length) % workspaceCompletions.length,
-          )
-          return
-        }
-
-        if (key.name === "down") {
-          key.preventDefault()
-          setWorkspaceCompletionIndex((current) =>
-            workspaceCompletions.length === 0 ? 0 : (current + 1) % workspaceCompletions.length,
-          )
-        }
-        return
-      }
-
-      if (mode === "git-confirm-remove-workspace") {
-        if (key.name === "y") {
-          key.preventDefault()
-          if (!key.repeated) {
-            void confirmRemoveGitWorkspace()
-          }
-          return
-        }
-
-        if (key.name === "n" || key.name === "escape") {
-          key.preventDefault()
-          setPendingWorkspaceRemove(null)
-          setMode("list")
-        }
-        return
-      }
-
-      if (key.repeated) {
-        if (key.name === "j" || key.name === "down") {
-          key.preventDefault()
-          moveGitSelection(1)
-        } else if (key.name === "k" || key.name === "up") {
-          key.preventDefault()
-          moveGitSelection(-1)
-        }
-        return
-      }
-
-      if (key.ctrl || key.meta || key.super) {
-        return
-      }
-
-      switch (key.name) {
-        case "q":
-          key.preventDefault()
-          void quit()
-          break
-        case "g":
-        case "escape":
-          key.preventDefault()
-          setGitStatusMessage(null)
-          setAppMode("notes")
-          setMode("list")
-          break
-        case "j":
-        case "down":
-          key.preventDefault()
-          moveGitSelection(1)
-          break
-        case "k":
-        case "up":
-          key.preventDefault()
-          moveGitSelection(-1)
-          break
-        case "left":
-        case "h":
-          key.preventDefault()
-          if (selectedGitRow?.kind === "workspace" || selectedGitRow?.kind === "project") {
-            toggleGitExpand(gitRowKey(selectedGitRow))
-          }
-          break
-        case "right":
-        case "l":
-          key.preventDefault()
-          expandGitSelection()
-          break
-        case "home":
-          key.preventDefault()
-          if (gitRows.length > 0) {
-            selectGitKey(gitRowKey(gitRows[0]!))
-          }
-          break
-        case "end":
-          key.preventDefault()
-          if (gitRows.length > 0) {
-            selectGitKey(gitRowKey(gitRows[gitRows.length - 1]!))
-          }
-          break
-        case "a":
-          key.preventDefault()
-          openGitWorkspacePrompt()
-          break
-        case "d":
-          key.preventDefault()
-          askRemoveGitWorkspace()
-          break
-        case "r":
-          key.preventDefault()
-          void refreshGitSelection()
-          break
-        case "?":
-          key.preventDefault()
-          setMode("help")
-          break
-        case "return":
-        case "e":
-          key.preventDefault()
-          if (selectedGitRow?.kind === "branch") {
-            void checkoutGitBranch()
-          } else {
-            toggleGitSelection()
-          }
-          break
-        default:
-          break
-      }
-      return
-    }
 
     if (mode === "help") {
       if (
@@ -1210,6 +903,48 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
         key.preventDefault()
         setPendingDelete(null)
         setMode("list")
+      }
+      return
+    }
+
+    if (mode === "status") {
+      if (key.name === "escape") {
+        key.preventDefault()
+        closeStatus()
+        return
+      }
+
+      if (key.name === "return") {
+        key.preventDefault()
+        if (!key.repeated) {
+          confirmStatus()
+        }
+        return
+      }
+
+      if (key.name === "j" || key.name === "down") {
+        key.preventDefault()
+        setStatusIndex((current) =>
+          Math.min(STATUS_CHOICES.length - 1, current + 1),
+        )
+        return
+      }
+
+      if (key.name === "k" || key.name === "up") {
+        key.preventDefault()
+        setStatusIndex((current) => Math.max(0, current - 1))
+        return
+      }
+
+      if (key.name === "home") {
+        key.preventDefault()
+        setStatusIndex(0)
+        return
+      }
+
+      if (key.name === "end") {
+        key.preventDefault()
+        setStatusIndex(STATUS_CHOICES.length - 1)
       }
       return
     }
@@ -1364,13 +1099,13 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
         key.preventDefault()
         startMove()
         break
+      case "s":
+        key.preventDefault()
+        startStatus()
+        break
       case "c":
         key.preventDefault()
         copySelectedNote()
-        break
-      case "o":
-        key.preventDefault()
-        void sendNoteToOpencode(editorNote, true)
         break
       case "d":
       case "x":
@@ -1417,11 +1152,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
           toggleFolder(selection.path)
         }
         break
-      case "g":
-        key.preventDefault()
-        setAppMode("git")
-        setMode("list")
-        break
       case "home":
         key.preventDefault()
         if (rows.length > 0) {
@@ -1457,30 +1187,15 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
     )
   }
 
-  if (appMode === "notes" && loading) {
+  if (loading) {
     return <MessageScreen title="Loading notes…" detail={notesDir} />
   }
 
-  if (appMode === "notes" && loadError) {
+  if (loadError) {
     return (
       <MessageScreen
         title="Could not open your notes"
         detail={loadError}
-        hint={notesDir}
-        danger
-      />
-    )
-  }
-
-  if (appMode === "git" && gitLoading) {
-    return <MessageScreen title="Loading git workspaces…" detail={notesDir} />
-  }
-
-  if (appMode === "git" && gitLoadError) {
-    return (
-      <MessageScreen
-        title="Could not load git workspaces"
-        detail={gitLoadError}
         hint={notesDir}
         danger
       />
@@ -1499,86 +1214,74 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
       <Header noteCount={notes.length} folderCount={folders.length} />
 
       <box style={{ flexGrow: 1, flexDirection: "row", gap: 0, minHeight: 0 }}>
-        {appMode === "notes" ? (
-          <>
-            <NoteList
-              rows={rows}
-              totalCount={notes.length}
-              selectedKey={selectedKey}
-              focused={mode === "list" || mode === "search"}
-              searching={mode === "search"}
-              query={query}
-              onQueryChange={setQuery}
-              width={sidebarWidth}
-              visible={sidebarOpen}
-            />
-            {sidebarOpen ? (
-              <box
-                style={{
-                  width: 1,
-                  height: "100%",
-                  backgroundColor: theme.border,
-                }}
-                onMouseDown={handleResizerMouseDown}
-                onMouseDrag={handleResizerDrag}
-                onMouseDragEnd={handleResizerDragEnd}
-              />
-            ) : null}
-            <Editor
-              note={editorNote}
-              folder={selectedFolder}
-              folderNoteCount={
-                selectedFolder ? countNotesInFolder(notes, selectedFolder.path) : 0
-              }
-              focused={mode === "editor"}
-              hasNotes={notes.length > 0}
-              onChange={handleEditorChange}
-              getCopyTextRef={getEditorCopyTextRef}
-              find={
-                mode === "find"
-                  ? {
-                      query: findQuery,
-                      replacement: findReplacement,
-                      replaceOpen: findReplaceOpen,
-                      focus: findFocus,
-                      caseSensitive: findCaseSensitive,
-                      result: findResult,
-                    }
-                  : undefined
-              }
-              findBarWidth={findBarWidth}
-              findBarCompact={findBarCompact}
-              findRef={editorFindRef}
-              onFindQueryChange={setFindQuery}
-              onFindReplacementChange={setFindReplacement}
-              onToggleFindCase={toggleFindCase}
-            />
-          </>
-        ) : (
-          <GitView
-            rows={gitRows}
-            selectedKey={gitSelectedKey}
-            statusMessage={gitStatusMessage}
-            workspaceCount={gitWorkspaces.length}
-            projectCount={gitProjects.length}
+        <NoteList
+          rows={rows}
+          statuses={statuses}
+          totalCount={notes.length}
+          selectedKey={selectedKey}
+          focused={mode === "list" || mode === "search"}
+          searching={mode === "search"}
+          query={query}
+          onQueryChange={setQuery}
+          width={sidebarWidth}
+          visible={sidebarOpen}
+        />
+        {sidebarOpen ? (
+          <box
+            style={{
+              width: 1,
+              height: "100%",
+              backgroundColor: theme.border,
+            }}
+            onMouseDown={handleResizerMouseDown}
+            onMouseDrag={handleResizerDrag}
+            onMouseDragEnd={handleResizerDragEnd}
           />
-        )}
+        ) : null}
+        <Editor
+          note={editorNote}
+          status={editorNote ? (statuses[editorNote.id] ?? null) : null}
+          folder={selectedFolder}
+          folderNoteCount={
+            selectedFolder ? countNotesInFolder(notes, selectedFolder.path) : 0
+          }
+          focused={mode === "editor"}
+          hasNotes={notes.length > 0}
+          onChange={handleEditorChange}
+          getCopyTextRef={getEditorCopyTextRef}
+          find={
+            mode === "find"
+              ? {
+                  query: findQuery,
+                  replacement: findReplacement,
+                  replaceOpen: findReplaceOpen,
+                  focus: findFocus,
+                  caseSensitive: findCaseSensitive,
+                  result: findResult,
+                }
+              : undefined
+          }
+          findBarWidth={findBarWidth}
+          findBarCompact={findBarCompact}
+          handleRef={editorHandleRef}
+          onFindQueryChange={setFindQuery}
+          onFindReplacementChange={setFindReplacement}
+          onToggleFindCase={toggleFindCase}
+        />
       </box>
 
       <StatusBar
-        appMode={appMode}
         mode={mode}
         saveState={saveState}
         saveError={saveError}
         lastSavedAt={lastSavedAt}
         wordCount={wordCount}
         copyState={copyState}
-        opencodeState={opencodeState}
-        gitStatusMessage={gitStatusMessage}
+        jsonFormatState={jsonFormatState}
       />
 
       {mode === "help" ? (
-        <HelpOverlay appMode={appMode} width={width} height={height} />
+        <HelpOverlay width={width} height={height} />
       ) : null}
 
       {mode === "confirm-delete" && pendingDelete ? (
@@ -1612,6 +1315,16 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
         />
       ) : null}
 
+      {mode === "status" && editorNote ? (
+        <StatusDialog
+          noteTitle={noteTitle(editorNote)}
+          current={statuses[editorNote.id] ?? null}
+          selectedIndex={statusIndex}
+          width={width}
+          height={height}
+        />
+      ) : null}
+
       {mode === "new-folder" ? (
         <PromptDialog
           title="new folder"
@@ -1622,31 +1335,6 @@ export function App({ notesDir, copyText, opencodeSplit, opencodeRunner }: AppPr
           onInput={(value) => {
             folderDraftRef.current = value
           }}
-        />
-      ) : null}
-
-      {mode === "git-prompt-workspace" ? (
-        <PathPromptDialog
-          title="add workspace"
-          message="Path to a directory containing git repositories. Starts from ~."
-          placeholder="~/path/to/workspace"
-          value={workspaceDraft}
-          expandedValue={workspaceDraft ? expandHome(workspaceDraft) : "~"}
-          completions={workspaceCompletions}
-          selectedIndex={workspaceCompletionIndex}
-          width={width}
-          height={height}
-          onInput={updateWorkspaceDraft}
-        />
-      ) : null}
-
-      {mode === "git-confirm-remove-workspace" && pendingWorkspaceRemove ? (
-        <ConfirmDialog
-          heading="remove workspace"
-          message="Remove this workspace from tote?"
-          detail="Projects will not be deleted from disk."
-          width={width}
-          height={height}
         />
       ) : null}
     </box>

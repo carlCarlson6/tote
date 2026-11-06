@@ -2,10 +2,13 @@ import { useEffect, useRef } from "react"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { rowKey, type TreeRow } from "../lib/tree"
 import { noteTitle } from "../lib/notes"
+import type { StatusMap } from "../lib/statuses"
 import { theme } from "../theme"
+import { StatusBadge } from "./status-badge"
 
 type NoteListProps = {
   rows: TreeRow[]
+  statuses: StatusMap
   totalCount: number
   selectedKey: string | null
   focused: boolean
@@ -18,6 +21,7 @@ type NoteListProps = {
 
 export function NoteList({
   rows,
+  statuses,
   totalCount,
   selectedKey,
   focused,
@@ -113,6 +117,7 @@ export function NoteList({
             const key = rowKey(row)
             const selected = key === selectedKey
             const indent = "  ".repeat(row.depth)
+            const status = row.kind === "note" ? statuses[row.note.id] : undefined
 
             if (row.kind === "folder") {
               return (
@@ -168,6 +173,7 @@ export function NoteList({
                 >
                   {noteTitle(row.note)}
                 </text>
+                {status ? <StatusBadge status={status} /> : null}
               </box>
             )
           })

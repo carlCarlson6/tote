@@ -14,6 +14,17 @@ import {
   type Folder,
   type Note,
 } from "../lib/notes"
+import {
+  dropStatus,
+  dropStatusFolder,
+  loadStatuses,
+  moveStatus,
+  moveStatusFolder,
+  saveStatusesSync,
+  setNoteStatus,
+  type NoteStatus,
+  type StatusMap,
+} from "../lib/statuses"
 
 export type SaveState = "saved" | "unsaved" | "saving" | "error"
 
@@ -22,6 +33,7 @@ const AUTOSAVE_DELAY_MS = 450
 export type NotesStore = {
   notes: Note[]
   folders: Folder[]
+  statuses: StatusMap
   selectedId: string | null
   selectedNote: Note | null
   loading: boolean
@@ -32,6 +44,7 @@ export type NotesStore = {
   selectNote: (id: string) => void
   create: (folder?: string) => Promise<Note | null>
   update: (id: string, content: string) => void
+  setStatus: (id: string, status: NoteStatus | null) => void
   remove: (id: string) => Promise<boolean>
   createFolder: (path: string) => Promise<Folder | null>
   removeFolder: (path: string) => Promise<boolean>
@@ -44,6 +57,7 @@ export type NotesStore = {
 export function useNotes(notesDir: string): NotesStore {
   const [notes, setNotes] = useState<Note[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
+  const [statuses, setStatuses] = useState<StatusMap>({})
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -54,8 +68,32 @@ export function useNotes(notesDir: string): NotesStore {
   const notesRef = useRef(notes)
   notesRef.current = notes
 
+  const statusesRef = useRef(statuses)
+  statusesRef.current = statuses
+
   const pendingRef = useRef(new Map<string, string>())
   const timersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+
+  /**
+   * Apply and persist a status change. The status file is tiny, so writing it
+   * synchronously keeps the sidebar and the config in lockstep.
+   */
+  const commitStatuses = useCallback((next: StatusMap) => {
+    if (next === statusesRef.current) {
+      return
+    }
+
+    statusesRef.current = next
+    setStatuses(next)
+
+    try {
+      saveStatusesSync(next)
+      setSaveError(null)
+    } catch (error) {
+      setSaveError(formatError(error))
+      setSaveState("error")
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -63,14 +101,16 @@ export function useNotes(notesDir: string): NotesStore {
     setLoading(true)
     setLoadError(null)
 
-    loadLibrary(notesDir)
-      .then(({ notes: loaded, folders: loadedFolders }) => {
+    Promise.all([loadLibrary(notesDir), loadStatuses()])
+      .then(([{ notes: loaded, folders: loadedFolders }, loadedStatuses]) => {
         if (cancelled) {
           return
         }
 
         setNotes(loaded)
         setFolders(loadedFolders)
+        statusesRef.current = loadedStatuses
+        setStatuses(loadedStatuses)
         setSelectedId(loaded[0]?.id ?? null)
         setSaveState("saved")
         setLastSavedAt(loaded[0]?.updatedAt ?? null)
@@ -167,6 +207,13 @@ export function useNotes(notesDir: string): NotesStore {
     [scheduleSave],
   )
 
+  const setStatus = useCallback(
+    (id: string, status: NoteStatus | null) => {
+      commitStatuses(setNoteStatus(statusesRef.current, id, status))
+    },
+    [commitStatuses],
+  )
+
   const selectNote = useCallback((id: string) => {
     setSelectedId(id)
   }, [])
@@ -211,6 +258,8 @@ export function useNotes(notesDir: string): NotesStore {
         timersRef.current.delete(id)
       }
 
+      commitStatuses(dropStatus(statusesRef.current, id))
+
       const index = notesRef.current.findIndex((candidate) => candidate.id === id)
       const remaining = notesRef.current.filter((candidate) => candidate.id !== id)
 
@@ -223,7 +272,7 @@ export function useNotes(notesDir: string): NotesStore {
 
       return true
     },
-    [selectedId],
+    [selectedId, commitStatuses],
   )
 
   const createFolder = useCallback(
@@ -270,6 +319,8 @@ export function useNotes(notesDir: string): NotesStore {
         }
       }
 
+      commitStatuses(dropStatusFolder(statusesRef.current, path))
+
       const remaining = notesRef.current.filter((note) => !inside(note.folder))
       setNotes(remaining)
       setFolders((current) => current.filter((folder) => !inside(folder.path)))
@@ -281,7 +332,7 @@ export function useNotes(notesDir: string): NotesStore {
 
       return true
     },
-    [notesDir, selectedId],
+    [notesDir, selectedId, commitStatuses],
   )
 
   const moveNote = useCallback(
@@ -307,6 +358,7 @@ export function useNotes(notesDir: string): NotesStore {
 
       try {
         const moved = await moveNoteOnDisk(notesDir, note, targetFolder)
+        commitStatuses(moveStatus(statusesRef.current, id, moved.id))
         setNotes((current) =>
           current.map((candidate) =>
             candidate.id === id
@@ -333,7 +385,7 @@ export function useNotes(notesDir: string): NotesStore {
         return null
       }
     },
-    [notesDir, selectedId],
+    [notesDir, selectedId, commitStatuses],
   )
 
   const moveFolder = useCallback(
@@ -360,6 +412,8 @@ export function useNotes(notesDir: string): NotesStore {
         const newPath = await moveFolderOnDisk(notesDir, path, targetFolder)
 
         if (newPath !== path) {
+          commitStatuses(moveStatusFolder(statusesRef.current, path, newPath))
+
           setNotes((current) =>
             current.map((note) => {
               if (note.folder !== path && !note.folder.startsWith(prefix)) {
@@ -408,7 +462,7 @@ export function useNotes(notesDir: string): NotesStore {
         return null
       }
     },
-    [notesDir, selectedId],
+    [notesDir, selectedId, commitStatuses],
   )
 
   const saveNow = useCallback(async (): Promise<boolean> => {
@@ -458,6 +512,7 @@ export function useNotes(notesDir: string): NotesStore {
   return {
     notes,
     folders,
+    statuses,
     selectedId,
     selectedNote,
     loading,
@@ -468,6 +523,7 @@ export function useNotes(notesDir: string): NotesStore {
     selectNote,
     create,
     update,
+    setStatus,
     remove,
     createFolder,
     removeFolder,

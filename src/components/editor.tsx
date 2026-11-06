@@ -9,14 +9,19 @@ import {
   replaceMatches,
   type FindMatch,
 } from "../lib/find"
+import { formatJson } from "../lib/json"
 import type { Folder, Note } from "../lib/notes"
 import { noteTitle } from "../lib/notes"
+import type { NoteStatus } from "../lib/statuses"
 import { formatRelativeTime } from "../lib/text"
 import { theme } from "../theme"
+import { StatusBadge } from "./status-badge"
 
 type FindFocus = "query" | "replace"
 
-export type EditorFindHandle = {
+export type JsonFormatResult = "formatted" | "invalid" | "no-selection"
+
+export type EditorHandle = {
   /** Remember where the cursor was before the find bar opened. */
   begin: () => void
   /** Select the first match at or after the cursor. */
@@ -27,6 +32,8 @@ export type EditorFindHandle = {
   replaceAll: (query: string, replacement: string, caseSensitive: boolean) => FindResult
   /** Clear the find highlight and restore the cursor. */
   close: () => void
+  /** Pretty-print the selected text if it is valid JSON. */
+  formatJsonSelection: () => JsonFormatResult
 }
 
 type FindBarState = {
@@ -40,6 +47,7 @@ type FindBarState = {
 
 type EditorProps = {
   note: Note | null
+  status: NoteStatus | null
   folder: Folder | null
   folderNoteCount: number
   focused: boolean
@@ -49,7 +57,7 @@ type EditorProps = {
   find?: FindBarState
   findBarWidth?: number
   findBarCompact?: boolean
-  findRef?: { current: EditorFindHandle | null }
+  handleRef?: { current: EditorHandle | null }
   onFindQueryChange?: (value: string) => void
   onFindReplacementChange?: (value: string) => void
   onToggleFindCase?: () => void
@@ -59,6 +67,7 @@ const EMPTY_FIND_RESULT: FindResult = { index: -1, total: 0 }
 
 export function Editor({
   note,
+  status,
   folder,
   folderNoteCount,
   focused,
@@ -68,7 +77,7 @@ export function Editor({
   find,
   findBarWidth,
   findBarCompact,
-  findRef,
+  handleRef,
   onFindQueryChange,
   onFindReplacementChange,
   onToggleFindCase,
@@ -311,12 +320,48 @@ export function Editor({
     [selectMatch],
   )
 
+  const formatJsonSelection = useCallback((): JsonFormatResult => {
+    const instance = editorRef.current
+    if (!instance) {
+      return "no-selection"
+    }
+
+    const selected = instance.getSelectedText()
+    if (selected.length === 0) {
+      return "no-selection"
+    }
+
+    const formatted = formatJson(selected)
+    if (formatted === null) {
+      return "invalid"
+    }
+
+    if (formatted !== selected) {
+      const selection = instance.getSelection()
+      const start = selection ? Math.min(selection.start, selection.end) : null
+
+      instance.insertText(formatted)
+
+      if (start !== null) {
+        instance.setSelection(start, start + formatted.length)
+      }
+
+      const updated = instance.plainText
+      const note = noteRef.current
+      if (note && updated !== note.content) {
+        onChangeRef.current(note.id, updated)
+      }
+    }
+
+    return "formatted"
+  }, [])
+
   useEffect(() => {
-    if (!findRef) {
+    if (!handleRef) {
       return
     }
 
-    findRef.current = {
+    handleRef.current = {
       begin: beginFind,
       search,
       next,
@@ -324,12 +369,23 @@ export function Editor({
       replace,
       replaceAll,
       close: closeFind,
+      formatJsonSelection,
     }
 
     return () => {
-      findRef.current = null
+      handleRef.current = null
     }
-  }, [findRef, beginFind, search, next, previous, replace, replaceAll, closeFind])
+  }, [
+    handleRef,
+    beginFind,
+    search,
+    next,
+    previous,
+    replace,
+    replaceAll,
+    closeFind,
+    formatJsonSelection,
+  ])
 
   useEffect(() => {
     const instance = editorRef.current
@@ -401,6 +457,7 @@ export function Editor({
             <text flexGrow={1} fg={theme.textBright} wrapMode="none" truncate>
               {noteTitle(note)}
             </text>
+            {status ? <StatusBadge status={status} /> : null}
             <text fg={theme.dim}>{formatRelativeTime(note.updatedAt)}</text>
           </box>
           <box style={{ height: 1, border: ["bottom"], borderColor: theme.border }} />

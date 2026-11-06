@@ -1,67 +1,47 @@
 import type { SaveState } from "../hooks/use-notes"
 import { formatClock } from "../lib/text"
 import { theme } from "../theme"
-import type { AppMode, CopyState, Mode, OpencodeState } from "../types"
+import type { CopyState, JsonFormatState, Mode } from "../types"
 
 type StatusBarProps = {
-  appMode: AppMode
   mode: Mode
   saveState: SaveState
   saveError: string | null
   lastSavedAt: number | null
   wordCount: number
   copyState: CopyState
-  opencodeState: OpencodeState
-  gitStatusMessage: string | null
+  jsonFormatState: JsonFormatState
 }
 
-const notesHints: Record<Mode, string> = {
-  list: "j/k enter · n new · f folder · m move · o new · ⌘o current · / find · ? help",
-  editor: "esc back · tab list · ⌘f find · ctrl+s save · ctrl+c quit",
+const hints: Record<Mode, string> = {
+  list: "j/k enter · n new · f folder · m move · s status · / find · ? help",
+  editor: "esc back · tab list · ⌘f find · ⌘j json · ctrl+s save · ctrl+c quit",
   find: "enter next · shift+enter prev · tab replace · ⌘↵ all · esc close",
   search: "↑/↓ results · enter open · esc cancel",
   help: "esc close",
   "confirm-delete": "y delete · n cancel",
   move: "j/k choose · enter move · esc cancel",
+  status: "j/k choose · enter set · esc cancel",
   "new-folder": "enter create · esc cancel",
-  "git-prompt-workspace": "enter confirm · esc cancel",
-  "git-confirm-remove-workspace": "y remove · n cancel",
-}
-
-const gitHints: Record<
-  "list" | "help" | "git-prompt-workspace" | "git-confirm-remove-workspace",
-  string
-> = {
-  list: "j/k enter · h/l expand · a add · d remove · r refresh · g notes · ? help",
-  help: "esc close",
-  "git-prompt-workspace": "enter confirm · esc cancel",
-  "git-confirm-remove-workspace": "y remove · n cancel",
 }
 
 export function StatusBar({
-  appMode,
   mode,
   saveState,
   saveError,
   lastSavedAt,
   wordCount,
   copyState,
-  opencodeState,
-  gitStatusMessage,
+  jsonFormatState,
 }: StatusBarProps) {
-  const hint =
-    appMode === "git"
-      ? (gitHints as Record<string, string>)[mode] ?? ""
-      : (notesHints as Record<string, string>)[mode] ?? ""
+  const hint = hints[mode] ?? ""
   const indicator = getIndicator(
-    appMode,
     saveState,
     saveError,
     lastSavedAt,
     wordCount,
     copyState,
-    opencodeState,
-    gitStatusMessage,
+    jsonFormatState,
   )
 
   return (
@@ -78,7 +58,13 @@ export function StatusBar({
       <text flexShrink={1} fg={theme.muted} wrapMode="none" truncate>
         {hint}
       </text>
-      <text flexShrink={1} fg={indicator.color} wrapMode="none" truncate>
+      <text
+        flexShrink={0}
+        maxWidth="60%"
+        fg={indicator.color}
+        wrapMode="none"
+        truncate
+      >
         {indicator.label}
       </text>
     </box>
@@ -86,14 +72,12 @@ export function StatusBar({
 }
 
 function getIndicator(
-  appMode: AppMode,
   saveState: SaveState,
   saveError: string | null,
   lastSavedAt: number | null,
   wordCount: number,
   copyState: CopyState,
-  opencodeState: OpencodeState,
-  gitStatusMessage: string | null,
+  jsonFormatState: JsonFormatState,
 ): { label: string; color: string } {
   if (copyState === "copied") {
     return { label: "✓ copied", color: theme.success }
@@ -103,28 +87,16 @@ function getIndicator(
     return { label: "● copy failed", color: theme.danger }
   }
 
-  switch (opencodeState) {
-    case "sending":
-      return { label: "◌ sending to OpenCode…", color: theme.warning }
-    case "sent":
-      return { label: "✓ sent to OpenCode", color: theme.success }
-    case "unavailable":
-      return { label: "● no OpenCode split", color: theme.warning }
-    case "empty":
-      return { label: "● note is empty", color: theme.warning }
-    case "failed":
-      return { label: "● OpenCode failed", color: theme.danger }
+  switch (jsonFormatState) {
+    case "formatted":
+      return { label: "✓ formatted JSON", color: theme.success }
+    case "invalid":
+      return { label: "● selection is not valid JSON", color: theme.danger }
+    case "no-selection":
+      return { label: "● select JSON to format", color: theme.warning }
     case "idle":
     default:
       break
-  }
-
-  if (appMode === "git") {
-    if (gitStatusMessage) {
-      return { label: gitStatusMessage, color: theme.warning }
-    }
-
-    return { label: "git mode", color: theme.success }
   }
 
   switch (saveState) {
