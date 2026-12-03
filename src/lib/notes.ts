@@ -57,28 +57,7 @@ export async function loadLibrary(
 
   const scanned = await scanTree(dir)
   const notes = await Promise.all(
-    scanned.files.map(async ({ filePath, folder }): Promise<Note | null> => {
-      try {
-        const [content, stats] = await Promise.all([
-          readFile(filePath, "utf8"),
-          stat(filePath),
-        ])
-
-        return {
-          id: folder ? `${folder}/${basename(filePath)}` : basename(filePath),
-          filePath,
-          folder,
-          content,
-          updatedAt: stats.mtimeMs,
-          createdAt: stats.birthtimeMs || stats.mtimeMs,
-        }
-      } catch (error) {
-        if (isNotFound(error)) {
-          return null
-        }
-        throw error
-      }
-    }),
+    scanned.files.map(({ filePath, folder }) => readNoteFile(filePath, folder)),
   )
 
   return {
@@ -86,6 +65,58 @@ export async function loadLibrary(
       .filter((note): note is Note => note !== null)
       .sort((a, b) => b.updatedAt - a.updatedAt),
     folders: scanned.folders,
+  }
+}
+
+/** Load a single note by id; returns null when it does not exist. */
+export async function loadNote(dir: string, id: string): Promise<Note | null> {
+  const { filePath, folder } = resolveNoteId(dir, id)
+  return readNoteFile(filePath, folder)
+}
+
+/**
+ * Turn a note id (its path relative to the notes directory) into an absolute
+ * file path, rejecting ids that would escape the notes directory.
+ */
+export function resolveNoteId(dir: string, id: string): { filePath: string; folder: string } {
+  const normalized = id.trim().replace(/\\/g, "/")
+  const slash = normalized.lastIndexOf("/")
+  const folder = slash === -1 ? "" : normalized.slice(0, slash)
+  const name = slash === -1 ? normalized : normalized.slice(slash + 1)
+
+  if (
+    !name ||
+    name.startsWith(".") ||
+    name.includes("\0") ||
+    !name.toLowerCase().endsWith(".md")
+  ) {
+    throw new Error(`Invalid note id: ${id}`)
+  }
+
+  const safeFolder = normalizeFolderPath(folder)
+  return { filePath: join(notesPath(dir, safeFolder), name), folder: safeFolder }
+}
+
+async function readNoteFile(filePath: string, folder: string): Promise<Note | null> {
+  try {
+    const [content, stats] = await Promise.all([
+      readFile(filePath, "utf8"),
+      stat(filePath),
+    ])
+
+    return {
+      id: folder ? `${folder}/${basename(filePath)}` : basename(filePath),
+      filePath,
+      folder,
+      content,
+      updatedAt: stats.mtimeMs,
+      createdAt: stats.birthtimeMs || stats.mtimeMs,
+    }
+  } catch (error) {
+    if (isNotFound(error)) {
+      return null
+    }
+    throw error
   }
 }
 

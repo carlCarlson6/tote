@@ -1,4 +1,6 @@
-import { join } from "node:path"
+import { watch, type FSWatcher } from "node:fs"
+import { mkdir } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   createFolder as createFolderOnDisk,
@@ -22,6 +24,7 @@ import {
   moveStatusFolder,
   saveStatusesSync,
   setNoteStatus,
+  statusesPath,
   type NoteStatus,
   type StatusMap,
 } from "../lib/statuses"
@@ -29,6 +32,7 @@ import {
 export type SaveState = "saved" | "unsaved" | "saving" | "error"
 
 const AUTOSAVE_DELAY_MS = 450
+const RELOAD_DEBOUNCE_MS = 150
 
 export type NotesStore = {
   notes: Note[]
@@ -129,6 +133,125 @@ export function useNotes(notesDir: string): NotesStore {
       cancelled = true
     }
   }, [notesDir])
+
+  /** Forget a note's pending content and cancel its autosave timer. */
+  const discardPending = useCallback((id: string) => {
+    pendingRef.current.delete(id)
+    const timer = timersRef.current.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      timersRef.current.delete(id)
+    }
+  }, [])
+
+  const reloadRef = useRef<() => Promise<void>>(async () => {})
+  reloadRef.current = async () => {
+    const statusesBefore = statusesRef.current
+
+    let loadedNotes: Note[]
+    let loadedFolders: Folder[]
+    let loadedStatuses: StatusMap
+
+    try {
+      ;[{ notes: loadedNotes, folders: loadedFolders }, loadedStatuses] = await Promise.all([
+        loadLibrary(notesDir),
+        loadStatuses(),
+      ])
+    } catch {
+      // A file may vanish mid-read; the next change event triggers another scan.
+      return
+    }
+
+    const loadedIds = new Set(loadedNotes.map((note) => note.id))
+
+    // Notes deleted elsewhere are gone, along with their pending edits.
+    for (const id of [...pendingRef.current.keys()]) {
+      if (!loadedIds.has(id)) {
+        discardPending(id)
+      }
+    }
+
+    setNotes((current) => {
+      const byId = new Map(current.map((note) => [note.id, note]))
+      return loadedNotes.map((disk) => {
+        const local = byId.get(disk.id)
+        // Unsaved edits win, and so does a save that landed after the scan read the file.
+        if (local && (pendingRef.current.has(disk.id) || local.updatedAt > disk.updatedAt)) {
+          return local
+        }
+        return disk
+      })
+    })
+    setFolders(loadedFolders)
+
+    // A status committed while the file was being read would be overwritten by
+    // this stale copy; its own write triggers another reload instead.
+    if (statusesRef.current === statusesBefore) {
+      statusesRef.current = loadedStatuses
+      setStatuses(loadedStatuses)
+    }
+
+    setSaveState(pendingRef.current.size === 0 ? "saved" : "unsaved")
+  }
+
+  // Live refresh: pick up notes and statuses changed by other tools, including
+  // the `tote mcp` server. Writing here also fires the watcher, but the reload
+  // keeps the in-memory copy whenever it already matches disk.
+  useEffect(() => {
+    if (loading) {
+      return
+    }
+
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const watchers: FSWatcher[] = []
+
+    const schedule = () => {
+      if (timer) {
+        clearTimeout(timer)
+      }
+      timer = setTimeout(() => {
+        timer = null
+        void reloadRef.current()
+      }, RELOAD_DEBOUNCE_MS)
+    }
+
+    const watchDirectory = (dir: string, options: { recursive?: boolean }, filter?: (filename: string) => boolean) => {
+      if (disposed) {
+        return
+      }
+
+      try {
+        const watcher = watch(dir, options, (_event, filename) => {
+          if (!filter || filter(String(filename))) {
+            schedule()
+          }
+        })
+        // A removed directory surfaces here; there is nothing to watch until restart.
+        watcher.on("error", () => {})
+        watchers.push(watcher)
+      } catch {
+        // Notes and statuses still work without live refresh.
+      }
+    }
+
+    watchDirectory(notesDir, { recursive: true })
+
+    const statusDir = dirname(statusesPath())
+    void mkdir(statusDir, { recursive: true }).then(() => {
+      watchDirectory(statusDir, {}, (filename) => filename === basename(statusesPath()))
+    })
+
+    return () => {
+      disposed = true
+      if (timer) {
+        clearTimeout(timer)
+      }
+      for (const watcher of watchers) {
+        watcher.close()
+      }
+    }
+  }, [notesDir, loading])
 
   const persist = useCallback(
     async (id: string): Promise<boolean> => {
@@ -251,13 +374,7 @@ export function useNotes(notesDir: string): NotesStore {
         return false
       }
 
-      pendingRef.current.delete(id)
-      const timer = timersRef.current.get(id)
-      if (timer) {
-        clearTimeout(timer)
-        timersRef.current.delete(id)
-      }
-
+      discardPending(id)
       commitStatuses(dropStatus(statusesRef.current, id))
 
       const index = notesRef.current.findIndex((candidate) => candidate.id === id)
@@ -272,7 +389,7 @@ export function useNotes(notesDir: string): NotesStore {
 
       return true
     },
-    [selectedId, commitStatuses],
+    [selectedId, commitStatuses, discardPending],
   )
 
   const createFolder = useCallback(
@@ -307,15 +424,8 @@ export function useNotes(notesDir: string): NotesStore {
       }
 
       for (const note of notesRef.current) {
-        if (!inside(note.folder)) {
-          continue
-        }
-
-        pendingRef.current.delete(note.id)
-        const timer = timersRef.current.get(note.id)
-        if (timer) {
-          clearTimeout(timer)
-          timersRef.current.delete(note.id)
+        if (inside(note.folder)) {
+          discardPending(note.id)
         }
       }
 
@@ -332,7 +442,7 @@ export function useNotes(notesDir: string): NotesStore {
 
       return true
     },
-    [notesDir, selectedId, commitStatuses],
+    [notesDir, selectedId, commitStatuses, discardPending],
   )
 
   const moveNote = useCallback(

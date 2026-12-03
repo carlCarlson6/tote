@@ -15,6 +15,15 @@ import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { App } from "../src/app"
 
+// Live reloads are driven by real filesystem events, which land outside act().
+const originalConsoleError = console.error
+console.error = (...args: unknown[]) => {
+  if (String(args[0]).includes("wrap-tests-with-act")) {
+    return
+  }
+  originalConsoleError(...args)
+}
+
 const tempDirs: string[] = []
 let originalConfigDir: string | undefined
 
@@ -1025,6 +1034,121 @@ describe("tote app", () => {
         await setup.renderOnce()
       })
       await pump(setup, (frame) => frame.includes("1 of 2"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("shows a note created on disk while running", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "a.md"), "# First note")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("First note"))
+
+      await writeFile(join(dir, "b.md"), "# Second note")
+      await pump(setup, (frame) => frame.includes("Second note"))
+
+      await mkdir(join(dir, "work"))
+      await writeFile(join(dir, "work", "c.md"), "# Third note")
+      await pump(setup, (frame) => frame.includes("Third note"))
+
+      await rm(join(dir, "b.md"))
+      await pump(setup, (frame) => !frame.includes("Second note"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("updates the open note when its file changes on disk", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "note.md")
+    await writeFile(file, "# Live\n\nOriginal body.")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Original body."))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await writeFile(file, "# Live\n\nWritten by an agent.")
+      await pump(setup, (frame) => frame.includes("Written by an agent."))
+      expect(setup.captureCharFrame()).not.toContain("Original body.")
+
+      // The buffer follows disk, not the other way round.
+      expect(await readFile(file, "utf8")).toBe("# Live\n\nWritten by an agent.")
+
+      // Typing still works after the external update.
+      await act(async () => {
+        setup.mockInput.pressKey("ESCAPE")
+        await Bun.sleep(30)
+      })
+      await pump(setup, (frame) => frame.includes("n new"))
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("keeps unsaved edits when the open note changes on disk", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "note.md")
+    await writeFile(file, "# Live\n\nOriginal body.")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Original body."))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.typeText("X")
+        // An external write lands before the autosave fires.
+        await writeFile(file, "# Live\n\nAgent version.")
+      })
+
+      await pump(setup, (frame) => frame.includes("X# Live"))
+      expect(setup.captureCharFrame()).not.toContain("Agent version.")
+
+      await eventually(async () => (await readFile(file, "utf8")).includes("X# Live"))
+      expect(await readFile(file, "utf8")).not.toContain("Agent version.")
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("shows a status written to statuses.json while running", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "note.md"), "# Badged note")
+
+    const setup = await testRender(<App notesDir={dir} />, { width: 100, height: 30 })
+
+    try {
+      await pump(setup, (frame) => frame.includes("Badged note"))
+
+      await writeFile(join(process.env.TOTE_CONFIG_DIR!, "statuses.json"), '{"note.md": "doing"}')
+      await pump(setup, (frame) => frame.includes("doing"))
     } finally {
       await act(async () => {
         setup.renderer.destroy()

@@ -145,8 +145,10 @@ By default notes live in `~/.tote/notes`:
 ```
 
 Each note is a regular Markdown file and each folder is a regular directory. You
-can edit, move, or delete files and folders with any other tool; tote reads the
-notes directory recursively on startup.
+can edit, move, or delete files and folders with any other tool. tote watches the
+notes directory while it runs, so changes made elsewhere appear live, including in
+the note you currently have open. Notes with unsaved edits in the app keep your
+edits.
 
 Set `TOTE_DIR` to use a different directory:
 
@@ -170,15 +172,54 @@ bun run install:local  # build and install to ~/.local/bin/tote
 The UI tests use OpenTUI's in-memory test renderer, so they do not need a real
 terminal.
 
+## MCP server for AI agents
+
+`tote mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server
+over stdio, so coding agents can read and write your notes. It speaks to the same
+files as the app, so it works whether or not tote is open, and anything it changes
+shows up live in a running tote.
+
+Register it with OpenCode:
+
+```sh
+opencode mcp add tote --global -- tote mcp
+```
+
+If you run tote with a custom directory, pass the same variable to the server:
+
+```sh
+opencode mcp add tote --global --env TOTE_DIR=~/Documents/notes -- tote mcp
+```
+
+| Tool | What it does |
+| --- | --- |
+| `list_notes` | List notes (optionally one folder, or a text filter), newest first |
+| `list_folders` | List every folder path |
+| `read_note` | Read one note's content |
+| `create_note` | Create a note; the first line becomes the title |
+| `update_note` | Replace a note's content, or append to it |
+| `delete_note` | Delete a note and its status (requires `confirm: true`) |
+| `move_note` | Move a note into another folder, keeping its status |
+| `set_status` | Set `todo`, `doing`, `done`, `closed`, or `none` |
+| `create_folder` | Create a folder; `a/b` nests |
+| `move_folder` | Move a folder and everything inside it |
+| `delete_folder` | Delete a folder and everything inside it (requires `confirm: true`) |
+
+Notes are identified by their path relative to the notes directory, such as
+`work/2026-10-30-meeting-notes-d4e5f6.md`; `list_notes` returns these ids. The
+empty folder path `""` means the top level.
+
 ## Project layout
 
 ```text
 src/
-  index.tsx          # renderer + app bootstrap
+  index.tsx          # CLI entry: flags, then dispatches to the TUI or the MCP server
+  tui.tsx            # renderer + app bootstrap
+  mcp.ts             # MCP server (tote mcp)
   app.tsx            # layout, modes, keyboard routing
   theme.ts
   components/        # header, list, editor, find bar, status bar, dialogs
-  hooks/use-notes.ts # loading, folders, moves, and autosave state
+  hooks/use-notes.ts # loading, live reload, folders, moves, and autosave state
   lib/notes.ts       # Markdown file and folder store
   lib/statuses.ts    # note status config
   lib/config.ts      # config directory helpers
@@ -194,8 +235,9 @@ tests/
   find.test.ts
   json.test.ts
   app.test.tsx
+  mcp.test.ts
 ```
 
 ## Not included in this version
 
-Markdown preview, tags, backlinks, sync, and external-editor integration.
+Markdown preview, tags, backlinks, and sync.

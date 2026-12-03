@@ -89,6 +89,8 @@ export function Editor({
   onChangeRef.current = onChange
   const currentMatchRef = useRef<FindMatch | null>(null)
   const preFindCursorRef = useRef<number | null>(null)
+  /** The last content the textarea reported that the note prop has not caught up with. */
+  const unacknowledgedRef = useRef<string | null>(null)
 
   // Capture the content only when the note changes. The textarea is keyed by id,
   // and re-applying initialValue after an autosave would reset the editor buffer.
@@ -421,7 +423,30 @@ export function Editor({
   useEffect(() => {
     currentMatchRef.current = null
     preFindCursorRef.current = null
+    unacknowledgedRef.current = null
   }, [note?.id])
+
+  // Pick up content changed elsewhere (another tool or the `tote mcp` server)
+  // while this note is open. Local typing is never overwritten: when the prop
+  // catches up with what the textarea last reported, there is nothing to do.
+  useEffect(() => {
+    const instance = editorRef.current
+    const content = note?.content
+    if (!instance || content === undefined || instance.plainText === content) {
+      return
+    }
+
+    if (unacknowledgedRef.current !== null) {
+      if (unacknowledgedRef.current === content) {
+        unacknowledgedRef.current = null
+      }
+      return
+    }
+
+    const cursor = instance.cursorOffset
+    instance.replaceText(content)
+    instance.cursorOffset = Math.min(cursor, instance.plainText.length)
+  }, [note?.content])
 
   const findOpen = find !== undefined
   const showFindBar =
@@ -487,6 +512,7 @@ export function Editor({
 
               const next = instance.plainText
               if (next !== note.content) {
+                unacknowledgedRef.current = next
                 onChange(note.id, next)
               }
             }}

@@ -21,12 +21,14 @@ import {
   filterNotes,
   listFolders,
   loadLibrary,
+  loadNote,
   loadNotes,
   moveFolder,
   moveNote,
   normalizeFolderPath,
   noteTitle,
   parentFolder,
+  resolveNoteId,
   saveNote,
   saveNoteSync,
 } from "../src/lib/notes"
@@ -298,5 +300,30 @@ describe("folders", () => {
 
     expect((await listFolders(dir)).map((folder) => folder.path)).toEqual([])
     expect((await loadNotes(dir)).map((note) => noteTitle(note))).toEqual(["Kept"])
+  })
+
+  test("loads a single note by id", async () => {
+    const dir = await tempDir()
+    await createNote(dir, "# Single", "work")
+
+    const created = (await loadNotes(dir))[0]!
+
+    expect((await loadNote(dir, ` ${created.id} `))?.content).toBe("# Single")
+    expect((await loadNote(dir, "work/missing.md"))).toBeNull()
+    expect(created.folder).toBe("work")
+  })
+
+  test("resolves note ids inside the notes directory", async () => {
+    const dir = await tempDir()
+
+    expect(resolveNoteId(dir, "a.md")).toEqual({ filePath: join(dir, "a.md"), folder: "" })
+    expect(resolveNoteId(dir, " work/sub/note.md ")).toEqual({
+      filePath: join(dir, "work", "sub", "note.md"),
+      folder: "work/sub",
+    })
+
+    for (const id of ["../a.md", "work/../../a.md", ".hidden.md", "work/.cache.md", "notes.txt", ""]) {
+      expect(() => resolveNoteId(dir, id)).toThrow()
+    }
   })
 })
