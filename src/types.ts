@@ -13,6 +13,6 @@ export type SidebarSelection =
   | { kind: "note"; id: string }
   | { kind: "folder"; path: string }
 
-export type CopyState = "idle" | "copied" | "failed"
+export type CopyState = "idle" | "copied" | "cut" | "pasted" | "failed"
 
 export type JsonFormatState = "idle" | "formatted" | "invalid" | "no-selection"

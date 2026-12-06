@@ -34,6 +34,12 @@ export type EditorHandle = {
   close: () => void
   /** Pretty-print the selected text if it is valid JSON. */
   formatJsonSelection: () => JsonFormatResult
+  /** Text selected in the editor, or an empty string when nothing is selected. */
+  selectedText: () => string
+  /** Delete the selection if it still matches `expected`; true when removed. */
+  removeSelection: (expected: string) => boolean
+  /** Insert text at the cursor, replacing any selection. */
+  insertText: (text: string) => boolean
 }
 
 type FindBarState = {
@@ -322,6 +328,46 @@ export function Editor({
     [selectMatch],
   )
 
+  const selectedText = useCallback((): string => {
+    return editorRef.current?.getSelectedText() ?? ""
+  }, [])
+
+  const removeSelection = useCallback((expected: string): boolean => {
+    const instance = editorRef.current
+    if (!instance || expected !== instance.getSelectedText()) {
+      return false
+    }
+
+    if (!instance.deleteSelection()) {
+      return false
+    }
+
+    const updated = instance.plainText
+    const note = noteRef.current
+    if (note && updated !== note.content) {
+      onChangeRef.current(note.id, updated)
+    }
+
+    return true
+  }, [])
+
+  const insertText = useCallback((text: string): boolean => {
+    const instance = editorRef.current
+    if (!instance || text.length === 0) {
+      return false
+    }
+
+    instance.insertText(text)
+
+    const updated = instance.plainText
+    const note = noteRef.current
+    if (note && updated !== note.content) {
+      onChangeRef.current(note.id, updated)
+    }
+
+    return true
+  }, [])
+
   const formatJsonSelection = useCallback((): JsonFormatResult => {
     const instance = editorRef.current
     if (!instance) {
@@ -372,6 +418,9 @@ export function Editor({
       replaceAll,
       close: closeFind,
       formatJsonSelection,
+      selectedText,
+      removeSelection,
+      insertText,
     }
 
     return () => {
@@ -387,6 +436,9 @@ export function Editor({
     replaceAll,
     closeFind,
     formatJsonSelection,
+    selectedText,
+    removeSelection,
+    insertText,
   ])
 
   useEffect(() => {

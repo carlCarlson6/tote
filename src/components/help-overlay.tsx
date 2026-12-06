@@ -15,6 +15,7 @@ const shortcuts: Array<[string, string]> = [
   ["m", "move note or folder"],
   ["s", "set note status"],
   ["cmd+c / c", "copy note / selection"],
+  ["cmd+c/x/v", "copy, cut, or paste"],
   ["cmd+f", "find & replace in note"],
   ["cmd+j", "format selected JSON"],
   ["/", "search notes"],

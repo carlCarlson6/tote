@@ -511,6 +511,104 @@ describe("tote app", () => {
     }
   })
 
+  test("cuts the editor selection with cmd+x", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "cut.md")
+    const content = "# Cut me\n\nCut this body."
+    await writeFile(file, content)
+    const copies: string[] = []
+
+    const setup = await testRender(
+      <App
+        notesDir={dir}
+        copyText={async (text) => {
+          copies.push(text)
+          return true
+        }}
+      />,
+      { width: 100, height: 30, kittyKeyboard: true },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Cut me"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("a", { super: true })
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("x", { super: true })
+        await eventually(() => copies.length === 1)
+      })
+
+      expect(copies[0]).toBe(content)
+      await pump(setup, (frame) => frame.includes("✓ cut"))
+
+      await act(async () => {
+        await eventually(async () => (await readFile(file, "utf8")) === "")
+      })
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
+  test("pastes the clipboard into the editor with cmd+v", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "paste.md")
+    const pasted = "# Pasted\n\nNew body."
+    await writeFile(file, "# Paste here\n\nOriginal body.")
+
+    const setup = await testRender(
+      <App notesDir={dir} readClipboard={async () => pasted} />,
+      { width: 100, height: 30, kittyKeyboard: true },
+    )
+
+    try {
+      await pump(setup, (frame) => frame.includes("Paste here"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("RETURN")
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+      await pump(setup, (frame) => frame.includes("esc back"))
+
+      await act(async () => {
+        setup.mockInput.pressKey("a", { super: true })
+        await Bun.sleep(20)
+        await setup.renderOnce()
+      })
+
+      await act(async () => {
+        setup.mockInput.pressKey("v", { super: true })
+        await Bun.sleep(30)
+        await setup.renderOnce()
+      })
+
+      await pump(setup, (frame) => frame.includes("Pasted"))
+      await pump(setup, (frame) => frame.includes("✓ pasted"))
+
+      await act(async () => {
+        await eventually(async () => (await readFile(file, "utf8")) === pasted)
+      })
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy()
+      })
+    }
+  })
+
   test("formats selected JSON with cmd+j", async () => {
     const dir = await tempDir()
     const file = join(dir, "data.md")

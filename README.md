@@ -90,6 +90,8 @@ Bun, the checkout, and installed `node_modules`.
 | `m` | Notes list | Move the selected note or folder |
 | `s` | Notes list | Set the selected note's status |
 | `Cmd+C` / `Ctrl+Shift+C` | Notes list / editor | Copy note contents, or the editor selection |
+| `Cmd+X` / `Ctrl+Shift+X` | Editor | Cut the editor selection |
+| `Cmd+V` / `Ctrl+Shift+V` | Editor | Paste at the cursor |
 | `c` | Notes list | Copy the selected note's contents |
 | `d` / `x` | Notes list | Delete note or folder (asks for confirmation) |
 | `b` | Notes list | Toggle the note list sidebar |

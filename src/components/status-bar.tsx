@@ -83,8 +83,16 @@ function getIndicator(
     return { label: "✓ copied", color: theme.success }
   }
 
+  if (copyState === "cut") {
+    return { label: "✓ cut", color: theme.success }
+  }
+
+  if (copyState === "pasted") {
+    return { label: "✓ pasted", color: theme.success }
+  }
+
   if (copyState === "failed") {
-    return { label: "● copy failed", color: theme.danger }
+    return { label: "● clipboard failed", color: theme.danger }
   }
 
   switch (jsonFormatState) {

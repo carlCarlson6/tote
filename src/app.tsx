@@ -11,7 +11,11 @@ import { PromptDialog } from "./components/prompt-dialog"
 import { StatusBar } from "./components/status-bar"
 import { StatusDialog } from "./components/status-dialog"
 import { useNotes } from "./hooks/use-notes"
-import { createAppClipboard, type ClipboardWriter } from "./lib/clipboard"
+import {
+  createAppClipboard,
+  type ClipboardReader,
+  type ClipboardWriter,
+} from "./lib/clipboard"
 import { filterNotes, noteTitle, parentFolder } from "./lib/notes"
 import {
   buildTreeRows,
@@ -35,6 +39,8 @@ type AppProps = {
   notesDir: string
   /** Injection point for tests; defaults to the system clipboard. */
   copyText?: ClipboardWriter
+  /** Injection point for tests; defaults to the system clipboard. */
+  readClipboard?: ClipboardReader
 }
 
 type MoveSource =
@@ -51,11 +57,12 @@ const SIDEBAR_DEFAULT_WIDTH = 34
 const SIDEBAR_RESIZE_STEP = 4
 const EMPTY_FIND_RESULT: FindResult = { index: -1, total: 0 }
 
-export function App({ notesDir, copyText }: AppProps) {
+export function App({ notesDir, copyText, readClipboard }: AppProps) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   const clipboard = useMemo(() => createAppClipboard(renderer), [renderer])
   const writeClipboard = copyText ?? clipboard.writeText
+  const readClipboardText = readClipboard ?? clipboard.readText
   const {
     notes,
     folders,
@@ -97,6 +104,8 @@ export function App({ notesDir, copyText }: AppProps) {
   const [jsonFormatState, setJsonFormatState] = useState<JsonFormatState>("idle")
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
+  const modeRef = useRef<Mode>("list")
+  modeRef.current = mode
   const folderDraftRef = useRef("")
   const movingRef = useRef(false)
   const quittingRef = useRef(false)
@@ -104,6 +113,7 @@ export function App({ notesDir, copyText }: AppProps) {
   const jsonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const getEditorCopyTextRef = useRef<(() => string) | null>(null)
   const editorHandleRef = useRef<EditorHandle | null>(null)
+  const editorNoteIdRef = useRef<string | null>(null)
   const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null)
 
   const visibleNotes = useMemo(() => filterNotes(notes, query), [notes, query])
@@ -126,6 +136,7 @@ export function App({ notesDir, copyText }: AppProps) {
     selection?.kind === "note"
       ? (notes.find((note) => note.id === selection.id) ?? null)
       : null
+  editorNoteIdRef.current = editorNote?.id ?? null
   const selectedFolder =
     selection?.kind === "folder"
       ? (folders.find((folder) => folder.path === selection.path) ?? null)
@@ -189,7 +200,7 @@ export function App({ notesDir, copyText }: AppProps) {
   }, [])
 
   const copyTextToClipboard = useCallback(
-    async (text: string) => {
+    async (text: string, successState: "copied" | "cut" = "copied") => {
       if (!text) {
         flashCopyState("failed")
         return false
@@ -197,7 +208,7 @@ export function App({ notesDir, copyText }: AppProps) {
 
       try {
         const copied = await writeClipboard(text)
-        flashCopyState(copied ? "copied" : "failed")
+        flashCopyState(copied ? successState : "failed")
         return copied
       } catch {
         flashCopyState("failed")
@@ -217,6 +228,53 @@ export function App({ notesDir, copyText }: AppProps) {
       void copyTextToClipboard(note.content)
     }
   }, [selection, notes, copyTextToClipboard])
+
+  const cutEditorSelection = useCallback(async () => {
+    const handle = editorHandleRef.current
+    if (!handle) {
+      return
+    }
+
+    const selected = handle.selectedText()
+    if (!selected) {
+      return
+    }
+
+    if (
+      (await copyTextToClipboard(selected, "cut")) &&
+      modeRef.current === "editor"
+    ) {
+      handle.removeSelection(selected)
+    }
+  }, [copyTextToClipboard])
+
+  const pasteIntoEditor = useCallback(async () => {
+    const noteId = editorNoteIdRef.current
+    if (!noteId) {
+      return
+    }
+
+    let text: string | null = null
+    try {
+      text = await readClipboardText()
+    } catch {
+      text = null
+    }
+
+    // Reading the clipboard is async; do not paste into a note that is no
+    // longer open, or after leaving the editor.
+    if (editorNoteIdRef.current !== noteId || modeRef.current !== "editor") {
+      return
+    }
+
+    if (!text) {
+      flashCopyState("failed")
+      return
+    }
+
+    const pasted = editorHandleRef.current?.insertText(text.replace(/\r\n?/g, "\n")) ?? false
+    flashCopyState(pasted ? "pasted" : "failed")
+  }, [readClipboardText, flashCopyState])
 
   const formatSelectedJson = useCallback(() => {
     const result = editorHandleRef.current?.formatJsonSelection()
@@ -855,6 +913,34 @@ export function App({ notesDir, copyText }: AppProps) {
       key.preventDefault()
       if (!key.repeated) {
         formatSelectedJson()
+      }
+      return
+    }
+
+    const cutChord =
+      mode === "editor" &&
+      key.name === "x" &&
+      (key.super === true || (key.ctrl && key.shift)) &&
+      !optionKey
+
+    if (cutChord) {
+      key.preventDefault()
+      if (!key.repeated) {
+        void cutEditorSelection()
+      }
+      return
+    }
+
+    const pasteChord =
+      mode === "editor" &&
+      key.name === "v" &&
+      (key.super === true || (key.ctrl && key.shift)) &&
+      !optionKey
+
+    if (pasteChord) {
+      key.preventDefault()
+      if (!key.repeated) {
+        void pasteIntoEditor()
       }
       return
     }

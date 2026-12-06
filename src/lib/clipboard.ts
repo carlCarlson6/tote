@@ -7,16 +7,18 @@ import {
 } from "@opentui/core"
 
 export type ClipboardWriter = (text: string) => Promise<boolean>
+export type ClipboardReader = () => Promise<string | null>
 
 export type AppClipboard = {
   writeText: ClipboardWriter
+  readText: ClipboardReader
   dispose: () => Promise<void>
 }
 
 /**
- * Write to the local system clipboard, falling back to OSC 52 for terminals.
- * The native clipboard service is created lazily so tests and headless runs
- * never touch it unless a copy is actually requested.
+ * Read from and write to the local system clipboard, falling back to OSC 52
+ * for terminal writes. The native clipboard service is created lazily so tests
+ * and headless runs never touch it unless a clipboard operation is requested.
  */
 export function createAppClipboard(renderer: CliRenderer): AppClipboard {
   let service: ClipboardService | null = null
@@ -41,6 +43,32 @@ export function createAppClipboard(renderer: CliRenderer): AppClipboard {
   }
 
   return {
+    async readText() {
+      if (disposed || serviceUnavailable) {
+        return null
+      }
+
+      const clipboard = getService()
+      if (!clipboard) {
+        return null
+      }
+
+      try {
+        const result = await clipboard.read({
+          preferredTypes: ["text/plain"],
+          selection: "clipboard",
+        })
+
+        if (result.status !== "read") {
+          return null
+        }
+
+        return new TextDecoder().decode(result.representation.bytes)
+      } catch {
+        return null
+      }
+    },
+
     async writeText(text) {
       if (disposed || text.length === 0) {
         return false
