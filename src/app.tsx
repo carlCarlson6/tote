@@ -104,6 +104,7 @@ export function App({ notesDir, copyText, readClipboard }: AppProps) {
   const [jsonFormatState, setJsonFormatState] = useState<JsonFormatState>("idle")
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
+  const [sidebarDragging, setSidebarDragging] = useState(false)
   const modeRef = useRef<Mode>("list")
   modeRef.current = mode
   const folderDraftRef = useRef("")
@@ -749,7 +750,7 @@ export function App({ notesDir, copyText, readClipboard }: AppProps) {
     () => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width - 30)),
     [width],
   )
-  const editorWidth = width - (sidebarOpen ? sidebarWidth + 1 : 0)
+  const editorWidth = width - (sidebarOpen ? sidebarWidth + 3 : 0)
   const findBarWidth = editorWidth >= 64 ? 52 : undefined
   const findBarCompact = editorWidth < 48
 
@@ -761,6 +762,7 @@ export function App({ notesDir, copyText, readClipboard }: AppProps) {
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((open) => !open)
+    setSidebarDragging(false)
   }, [])
 
   const adjustSidebarWidth = useCallback(
@@ -782,6 +784,7 @@ export function App({ notesDir, copyText, readClipboard }: AppProps) {
         startX: event.x,
         startWidth: sidebarWidth,
       }
+      setSidebarDragging(true)
     },
     [sidebarWidth],
   )
@@ -798,6 +801,7 @@ export function App({ notesDir, copyText, readClipboard }: AppProps) {
 
   const handleResizerDragEnd = useCallback(() => {
     sidebarDragRef.current = null
+    setSidebarDragging(false)
   }, [])
 
   useEffect(() => {
@@ -1315,14 +1319,24 @@ export function App({ notesDir, copyText, readClipboard }: AppProps) {
         {sidebarOpen ? (
           <box
             style={{
-              width: 1,
+              width: 3,
               height: "100%",
-              backgroundColor: theme.border,
+              flexDirection: "row",
+              justifyContent: "center",
+              backgroundColor: theme.bg,
             }}
             onMouseDown={handleResizerMouseDown}
             onMouseDrag={handleResizerDrag}
             onMouseDragEnd={handleResizerDragEnd}
-          />
+          >
+            <box
+              style={{
+                width: 1,
+                height: "100%",
+                backgroundColor: sidebarDragging ? theme.accent : theme.border,
+              }}
+            />
+          </box>
         ) : null}
         <Editor
           note={editorNote}

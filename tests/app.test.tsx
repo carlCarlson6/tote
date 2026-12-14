@@ -926,6 +926,8 @@ describe("tote app", () => {
       expect(list).toBeDefined()
       const startWidth = list!.width
 
+      // The grab zone is 3 columns wide (gutter, line, gutter); dragging
+      // must work when the press lands on either edge of it.
       await act(async () => {
         await setup.mockMouse.drag(startWidth, 2, startWidth + 8, 2)
       })
@@ -935,6 +937,18 @@ describe("tote app", () => {
       )
 
       expect(setup.renderer.root.findDescendantById("note-list")?.width).toBe(startWidth + 8)
+
+      // Drag from the divider line itself (middle column of the grab zone).
+      const middle = startWidth + 9
+      await act(async () => {
+        await setup.mockMouse.drag(middle, 2, middle - 4, 2)
+      })
+      await setup.waitFor(
+        () =>
+          setup.renderer.root.findDescendantById("note-list")?.width === startWidth + 4,
+      )
+
+      expect(setup.renderer.root.findDescendantById("note-list")?.width).toBe(startWidth + 4)
     } finally {
       await act(async () => {
         setup.renderer.destroy()

@@ -22,6 +22,7 @@ const shortcuts: Array<[string, string]> = [
   ["d / x", "delete note or folder"],
   ["b", "toggle sidebar"],
   ["+ / -", "resize sidebar"],
+  ["mouse drag", "resize the panels"],
   ["tab", "switch list / editor"],
   ["esc", "back / cancel"],
   ["ctrl+s", "save now"],

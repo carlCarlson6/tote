@@ -96,6 +96,7 @@ Bun, the checkout, and installed `node_modules`.
 | `d` / `x` | Notes list | Delete note or folder (asks for confirmation) |
 | `b` | Notes list | Toggle the note list sidebar |
 | `+` / `-` | Notes list | Widen / narrow the sidebar |
+| Drag divider | Anywhere | Resize the two panels with the mouse |
 | `/` | Notes list | Search titles and contents |
 | `?` | Notes list | Show keyboard shortcuts |
 | `Tab` | List / editor | Switch focus |
